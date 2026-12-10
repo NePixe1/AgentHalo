@@ -39,7 +39,8 @@ namespace CodexHalo
             Check(!settings.IsAgentEnabled(AgentKind.WorkBuddy), "existing monitored choices preserved");
             settings.SetAgentEnabled(AgentKind.WorkBuddy, true); settings.SetFocusedAgent(AgentKind.WorkBuddy);
             Check(settings.GetFocusedAgent() == AgentKind.WorkBuddy, "focus persistence");
-            Check(DetailsWindow.ResolveAgentSwitchThumbOffsetForTest(HaloSettings.SupportedAgents(), AgentKind.WorkBuddy) == 180, "six agent switch fits panel");
+            Check(DetailsWindow.ResolveAgentSwitchThumbOffsetForTest(settings.GetEnabledAgents(), AgentKind.WorkBuddy) == 92,
+                "filtered WorkBuddy switch fits panel");
             var working = WorkBuddyMonitor.ParseRow(new[] {"s", "working", "Fixture", @"C:\Work", "model", timestamp, "0", "0"});
             Check(!WorkBuddyMonitor.IsSessionEligible(working, false, now), "orphaned working record is not activity");
             working.LastEventUtc = now.AddHours(-2);
@@ -119,6 +120,20 @@ namespace CodexHalo
                 File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(1));
                 monitor.ReadMetrics(session, json);
                 Check(session.TurnInputTokens == 8 && session.TurnOutputTokens == 3, "same-length replacement refreshes usage");
+                long time = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+                File.AppendAllText(path,
+                    "{\"type\":\"message\",\"role\":\"user\",\"timestamp\":" + time + ",\"providerData\":{\"startsNewUserRequest\":true,\"conversationRequestId\":\"root\"}}\n" +
+                    "{\"type\":\"function_call\",\"callId\":\"tool\",\"timestamp\":" + time + ",\"providerData\":{\"conversationRequestId\":\"root\"}}\n", new UTF8Encoding(false));
+                monitor.ReadMetrics(session, json, true);
+                Check(session.State == HaloState.Working, "desktop active row derives tool state from its transcript");
+                File.AppendAllText(path,
+                    "{\"type\":\"acp-terminal-state\",\"requestId\":\"child\",\"rootRequestId\":\"root\",\"stopReason\":\"end_turn\",\"timestamp\":" + time + ",\"providerData\":{\"acpTerminalState\":true}}\n", new UTF8Encoding(false));
+                monitor.ReadMetrics(session, json, true);
+                Check(session.State == HaloState.Working, "child termination does not complete the root request");
+                File.AppendAllText(path,
+                    "{\"type\":\"acp-terminal-state\",\"requestId\":\"root\",\"rootRequestId\":\"root\",\"stopReason\":\"end_turn\",\"timestamp\":" + time + ",\"providerData\":{\"acpTerminalState\":true}}\n", new UTF8Encoding(false));
+                monitor.ReadMetrics(session, json, true);
+                Check(session.State == HaloState.Done && !session.Active, "desktop final marker completes despite persistent active row");
             }
             finally { Directory.Delete(home, true); }
         }

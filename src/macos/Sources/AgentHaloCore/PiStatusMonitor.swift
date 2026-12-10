@@ -190,6 +190,10 @@ public final class PiStatusMonitor: @unchecked Sendable {
             } else {
                 action = "Writing answer"
             }
+        case "attention":
+            state = .attention
+            active = true
+            action = "Waiting for user"
         case "done":
             state = .done
             action = "Complete"

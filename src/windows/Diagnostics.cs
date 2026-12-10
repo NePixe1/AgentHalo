@@ -625,6 +625,9 @@ public static class Diagnostics
                     "fatal turn clears plan flag");
                 OpenCodeChecks.Run();
                 WorkBuddyChecks.Run();
+                AntigravityChecks.Run();
+                AttentionAutoSwitchChecks.Run();
+                RunningAgentChecks.Run();
                 SessionPanelLayoutChecks.Run();
                 StatusTextTransitionChecks.Run();
                 SwitchContentionChecks.Run();
@@ -875,6 +878,14 @@ public static class Diagnostics
                     new ClaudeHookStatusReducer("claude-test");
                 string claudeNow = DateTime.UtcNow.ToString("o",
                     CultureInfo.InvariantCulture);
+                var mcpWait = new ClaudeHookStatusReducer("claude-mcp-test");
+                mcpWait.Consume("{\"event\":\"Elicitation\",\"elicitationId\":\"form-a\"}", DateTime.UtcNow);
+                mcpWait.Consume("{\"event\":\"Elicitation\",\"elicitationId\":\"form-b\"}", DateTime.UtcNow);
+                mcpWait.Consume("{\"event\":\"PostToolUse\"}", DateTime.UtcNow);
+                mcpWait.Consume("{\"event\":\"ElicitationResult\",\"elicitationId\":\"form-a\"}", DateTime.UtcNow);
+                Assert(mcpWait.Snapshot.State == HaloState.Attention, "Claude waits for overlapping MCP input");
+                mcpWait.Consume("{\"event\":\"ElicitationResult\",\"elicitationId\":\"form-b\"}", DateTime.UtcNow);
+                Assert(mcpWait.Snapshot.State == HaloState.Thinking, "Claude resumes after the last MCP form closes");
                 claude.Consume(ClaudeHookLine("UserPromptSubmit", "claude-test",
                     "C:\\work\\agenthalo", null, null, claudeNow), DateTime.UtcNow);
                 Assert(claude.Snapshot.State == HaloState.Thinking &&
@@ -1692,9 +1703,9 @@ public static class Diagnostics
                 HaloSettings legacyAgents = settingsSerializer.Deserialize<HaloSettings>(
                     "{\"FocusedAgent\":\"grok\"}");
                 legacyAgents.NormalizeEnabledAgents();
-                Assert(legacyAgents.GetEnabledAgents().Count == 6 &&
+                Assert(legacyAgents.GetEnabledAgents().Count == 7 &&
                     legacyAgents.GetFocusedAgent() == AgentKind.Grok,
-                    "legacy settings enable every supported agent");
+                    "legacy settings retain their existing default agents");
 
                 HaloSettings filteredAgents = settingsSerializer.Deserialize<HaloSettings>(
                     "{\"FocusedAgent\":\"claudeCode\",\"EnabledAgents\":[\"codex\",\"pi\"]}");
@@ -1716,7 +1727,7 @@ public static class Diagnostics
 
                 Assert(Math.Abs(
                     DetailsWindow.ResolveAgentSwitchThumbOffsetForTest(
-                        HaloSettings.SupportedAgents(), AgentKind.Pi) - 108) < 0.01,
+                        HaloSettings.SupportedAgents(), AgentKind.Pi) - 78) < 0.01,
                     "Pi initially uses the fourth slot in the full switch");
                 Assert(Math.Abs(
                     DetailsWindow.ResolveAgentSwitchThumbOffsetForTest(
@@ -1728,8 +1739,16 @@ public static class Diagnostics
                 Assert(HaloWindow.ShouldRunCodexMonitor(monitorSettings),
                     "Codex monitor runs while Codex is focused");
                 monitorSettings.SetFocusedAgent(AgentKind.Pi);
+                Assert(HaloWindow.ShouldRunCodexMonitor(monitorSettings),
+                    "enabled Codex monitors attention in the background by default");
+                monitorSettings.AutoSwitchOnAttention = false;
                 Assert(!HaloWindow.ShouldRunCodexMonitor(monitorSettings),
-                    "Codex monitor stops while another agent is focused");
+                    "Codex monitor stops while another agent is focused with auto-switch disabled");
+                monitorSettings.AutoSwitchOnAttention = true;
+                monitorSettings.SetAgentEnabled(AgentKind.Codex, false);
+                Assert(!HaloWindow.ShouldRunCodexMonitor(monitorSettings),
+                    "auto-switch never monitors a disabled Codex");
+                monitorSettings.SetAgentEnabled(AgentKind.Codex, true);
                 monitorSettings.SetFocusedAgent(AgentKind.Codex);
                 monitorSettings.Paused = true;
                 Assert(!HaloWindow.ShouldRunCodexMonitor(monitorSettings),
@@ -4406,7 +4425,8 @@ public static class Diagnostics
             }
             claudePanel.Close();
 
-            foreach (AgentKind previewAgent in new[] { AgentKind.Pi, AgentKind.OpenCode, AgentKind.WorkBuddy })
+            foreach (AgentKind previewAgent in new[] { AgentKind.Pi, AgentKind.OpenCode, AgentKind.WorkBuddy,
+                AgentKind.DeepSeek, AgentKind.Antigravity })
             {
             foreach (bool emptyPreview in new[] { false, true })
             {
@@ -4422,11 +4442,13 @@ public static class Diagnostics
                 LastEventUtc = now,
                 Agent = previewAgent,
                 ModelProvider = "openai",
-                ModelName = previewAgent == AgentKind.Pi ? "DeepSeek-V4.1-Flash" : "gpt-5.4",
-                TurnInputTokens = previewAgent == AgentKind.Pi ? 1500 : 24500,
-                TurnOutputTokens = previewAgent == AgentKind.Pi ? 2200 : 920,
-                ContextInputTokens = previewAgent == AgentKind.Pi ? 26000 : 64000,
-                ContextWindowTokens = 200000
+                ModelName = previewAgent == AgentKind.Pi ? "DeepSeek-V4.1-Flash"
+                    : previewAgent == AgentKind.DeepSeek ? "deepseek-flash"
+                    : previewAgent == AgentKind.Antigravity ? "gemini-3.6-flash-medium" : "gpt-5.4",
+                TurnInputTokens = previewAgent == AgentKind.Antigravity ? 0 : previewAgent == AgentKind.Pi ? 1500 : 24500,
+                TurnOutputTokens = previewAgent == AgentKind.Antigravity ? 0 : previewAgent == AgentKind.Pi ? 2200 : 920,
+                ContextInputTokens = previewAgent == AgentKind.Pi ? 26000 : previewAgent == AgentKind.DeepSeek ? 2000 : 64000,
+                ContextWindowTokens = previewAgent == AgentKind.Antigravity ? 0 : 200000
             });
             AggregateSnapshot piAggregate = new AggregateSnapshot
             {
@@ -4443,8 +4465,20 @@ public static class Diagnostics
                 piAggregate.State = HaloState.Idle;
                 piAggregate.Label = "OFFLINE";
             }
-            piPanel.SetEnabledAgents(previewAgent == AgentKind.Pi
-                ? new[] { AgentKind.Codex, AgentKind.Pi, AgentKind.OpenCode, AgentKind.WorkBuddy } : HaloSettings.SupportedAgents());
+            if (previewAgent == AgentKind.Pi)
+                piPanel.SetEnabledAgents(new[] { AgentKind.Codex, AgentKind.Pi, AgentKind.OpenCode, AgentKind.WorkBuddy });
+            else if (previewAgent == AgentKind.DeepSeek)
+                piPanel.SetEnabledAgents(new[] { AgentKind.Codex, AgentKind.Pi, AgentKind.OpenCode, AgentKind.WorkBuddy, AgentKind.DeepSeek });
+            else if (previewAgent == AgentKind.Antigravity)
+            {
+                piPanel.SetEnabledAgents(HaloSettings.SupportedAgents());
+                piPanel.SetPreviewMetrics(new UsageMetrics
+                {
+                    ContextInputTokens = -1, HasFiveHour = true, FiveHourUsedPercent = 28,
+                    FiveHourResetUtc = now.AddHours(3), HasWeekly = true, WeeklyUsedPercent = 10,
+                    WeeklyResetUtc = now.AddDays(6)
+                });
+            }
             piPanel.UpdateContent(piAggregate, piSessions);
             FrameworkElement piContent = piPanel.Content as FrameworkElement;
             piPanel.Content = null;

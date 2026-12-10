@@ -9,9 +9,10 @@ const original = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE 
 process.env.HOME = process.env.USERPROFILE = home
 assert.equal(homedir(), home, 'test must never write into the real user profile')
 let plugin
+let disposeV2
 try {
   const source = await readFile(new URL('../src/shared/integrations/opencode/agent-halo-status.js', import.meta.url), 'utf8')
-  const { AgentHaloStatus } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
+  const { AgentHaloStatus, default: dualPlugin } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
   const client = {
     provider: { list: async () => ({ data: { all: [{ id: 'test', models: { model: { limit: { context: 1000 } } } }] } }) },
     session: {
@@ -24,11 +25,19 @@ try {
   plugin = await AgentHaloStatus({ client, directory: home })
   const event = (type, properties = {}) => plugin.event({ event: { type, properties: { sessionID: 'root', ...properties } } })
   const read = async (id = 'root') => {
-    await delay(100)
     const root = join(home, '.agent-halo', 'cache', 'opencode')
-    const files = (await readdir(root)).filter(f => f.endsWith('.json'))
-    const data = JSON.parse(await readFile(join(root, files[0]), 'utf8'))
-    return id ? data.sessions.find(s => s.id === id) : data
+    const after = Date.now()
+    // Read a published snapshot from after the action, not a previous file
+    // that happens to still be present during the debounced atomic write.
+    while (Date.now() - after < 6000) {
+      const files = (await readdir(root)).filter(f => f.endsWith('.json'))
+      if (files.length) {
+        const data = JSON.parse(await readFile(join(root, files[0]), 'utf8'))
+        if (Date.parse(data.timestamp) > after) return id ? data.sessions.find(s => s.id === id) : data
+      }
+      await delay(25)
+    }
+    assert.fail('OpenCode did not publish a fresh snapshot')
   }
   assert.equal((await read(null)).sessions.length, 0)
   await plugin['chat.message']({ sessionID: 'root', model: { providerID: 'test', modelID: 'model' } })
@@ -154,8 +163,60 @@ try {
     assert.equal((await read('startup-deleted')).state, 'thinking', 'a real subsequent event can recreate the id')
     await plugin.dispose()
   }
-  console.log('PASS: OpenCode lifecycle, parallel tools, permissions, retries, compaction, metrics, children and cleanup')
+  const queue = []
+  let wake
+  let forms = []
+  const publishV2 = (type, data = {}) => {
+    queue.push({ type, data: { sessionID: 'root', ...data } })
+    wake?.()
+  }
+  disposeV2 = await dualPlugin.setup({
+    location: { directory: home },
+    session: { get: async () => ({}), list: async () => ({ data: [] }), form: { list: async () => forms } },
+    model: { list: async () => ({ data: [{ providerID: 'test', id: 'test-model', limit: { context: 1000 } }] }) },
+    event: {
+      async *subscribe({ signal }) {
+        signal.addEventListener('abort', () => wake?.(), { once: true })
+        while (!signal.aborted) {
+          if (queue.length) yield queue.shift()
+          else await new Promise(resolve => { wake = resolve })
+        }
+      },
+    },
+  })
+  publishV2('session.execution.started')
+  publishV2('session.step.started', { model: { providerID: 'test', id: 'test-model' } })
+  publishV2('session.tool.called', { assistantMessageID: 'm1', id: 'parallel' })
+  publishV2('session.tool.called', { assistantMessageID: 'm2', id: 'parallel' })
+  publishV2('session.tool.success', { assistantMessageID: 'm1', id: 'parallel' })
+  assert.equal((await read()).state, 'working', 'V2 parallel calls have step-scoped ids')
+  publishV2('permission.asked', { id: 'approval' })
+  publishV2('session.tool.success', { assistantMessageID: 'm2', id: 'parallel' })
+  assert.equal((await read()).state, 'attention', 'V2 permission outlives parallel tool results')
+  publishV2('permission.replied', { requestID: 'approval' })
+  publishV2('session.step.ended', { tokens: { input: 25, output: 10, cache: { read: 5, write: 0 } } })
+  const working = await read()
+  assert.deepEqual([working.state, working.context, working.contextWindow], ['thinking', 40, 1000])
+  publishV2('session.execution.succeeded')
+  assert.equal((await read()).state, 'done', 'V2 execution boundary completes the turn')
+  forms = [{ id: 'question-1' }]
+  publishV2('form.created', { form: { id: 'question-1' } })
+  assert.equal((await read()).waitKind, 'form', 'V2 form is distinguished from permission')
+  await delay(3200)
+  assert.ok((await read()).formVerifiedAt, 'pending form is corroborated by the server')
+  forms = []
+  await delay(3200)
+  assert.equal((await read()).state, 'idle', 'a form missing from the live list clears without a reply event')
+  publishV2('form.created', { form: { id: 'question-2' } })
+  publishV2('form.cancelled', { formID: 'question-2' })
+  assert.equal((await read()).state, 'idle', 'cancel clears a form by its request id')
+  publishV2('form.created', { form: { id: 'question-3' } })
+  publishV2('session.execution.succeeded')
+  assert.equal((await read()).waitKind, '', 'completion cannot leave a form waiting')
+  await disposeV2()
+  console.log('PASS: OpenCode V1 and V2 lifecycle, parallel tools, permissions, usage and cleanup')
 } finally {
+  await disposeV2?.()
   await plugin?.dispose()
   for (const [key, value] of Object.entries(original)) {
     if (value === undefined) delete process.env[key]

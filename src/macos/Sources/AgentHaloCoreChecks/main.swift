@@ -996,6 +996,13 @@ func testPiStatusParseContextSentinelAndMapping() {
     expect(workSnap?.projectName, "AgentHalo", "project leaf")
     expect(workSnap?.action.contains("read") == true, true, "tool name in action")
     expectAlmost(workSnap?.contextUsedPercent ?? -1, 20.0, tolerance: 0.01, "20% context")
+
+    let prompt = PiStatusMonitor.parse(
+        #"{"version":1,"timestamp":"\#(now)","source":"pi-extension","event":"ui_prompt_start","state":"attention","pid":\#(pid),"sessionId":"pi-work"}"#
+    )
+    let promptSnap = prompt.flatMap { PiStatusMonitor.toSnapshot($0) }
+    expect(promptSnap?.state, HaloState.attention, "open extension prompt maps to attention")
+    expect(promptSnap?.active, true, "prompt wait is active")
 }
 
 func testPiStatusMonitorRefreshAndRotationRetention() throws {

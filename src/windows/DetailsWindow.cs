@@ -137,6 +137,12 @@ public sealed class ContextBatteryMeter : FrameworkElement
 
 public sealed class DetailsWindow : Window
     {
+        private const double PanelWidth = 320;
+        private const double ShellMargin = 9;
+        private const double ShellHorizontalPadding = 17;
+        private const double ShellBorderWidth = 1;
+        private const double ContextMeterWidth = 46;
+        private const double HeaderGap = 10;
         private readonly TextBlock headline;
         private readonly TextBlock subtitle;
         private readonly Border shell;
@@ -155,6 +161,11 @@ public sealed class DetailsWindow : Window
         private readonly Border piSwitch;
         private Border openCodeSwitch;
         private Border workBuddySwitch;
+        private Border deepSeekSwitch;
+        private System.Windows.Shapes.Path deepSeekSwitchIcon;
+        private Border antigravitySwitch;
+        private System.Windows.Controls.Image antigravitySwitchImage;
+        private BitmapSource antigravityColorIcon, antigravityGrayIcon;
         private System.Windows.Controls.Image workBuddySwitchImage;
         private BitmapSource workBuddyColorIcon;
         private BitmapSource workBuddyGrayIcon;
@@ -213,7 +224,7 @@ public sealed class DetailsWindow : Window
 
         public DetailsWindow()
         {
-            Width = 320;
+            Width = PanelWidth;
             SizeToContent = SizeToContent.Height;
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
@@ -229,12 +240,12 @@ public sealed class DetailsWindow : Window
 
             shell = new Border();
             shell.CornerRadius = new CornerRadius(16);
-            shell.Padding = new Thickness(17, 13, 17, 4);
+            shell.Padding = new Thickness(ShellHorizontalPadding, 13, ShellHorizontalPadding, 4);
             shell.Background = CreateFallbackGlassBrush();
             shell.BorderBrush = new SolidColorBrush(
                 MediaColor.FromArgb(46, 183, 199, 207));
-            shell.BorderThickness = new Thickness(1);
-            shell.Margin = new Thickness(9);
+            shell.BorderThickness = new Thickness(ShellBorderWidth);
+            shell.Margin = new Thickness(ShellMargin);
             shell.Effect = new DropShadowEffect
             {
                 BlurRadius = 18,
@@ -248,7 +259,7 @@ public sealed class DetailsWindow : Window
             Grid top = new Grid();
             top.Height = 32;
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            top.ColumnDefinitions.Add(new ColumnDefinition());
+            top.ColumnDefinitions.Add(new ColumnDefinition { MinWidth = HeaderGap });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             Grid switcher = CreateAgentSwitch(out codexSwitch, out claudeSwitch,
                 out grokSwitch, out piSwitch, out switchThumb, out switchThumbTransform,
@@ -259,7 +270,7 @@ public sealed class DetailsWindow : Window
             top.Children.Add(switcher);
             contextMeter = new ContextBatteryMeter
             {
-                Width = 46,
+                Width = ContextMeterWidth,
                 Height = 24,
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Center
@@ -384,6 +395,8 @@ public sealed class DetailsWindow : Window
                     return L10n.Instance["status.connecting_opencode"];
                 if (aggregate.FocusedAgent == AgentKind.WorkBuddy && aggregate.Label == "CONNECTING")
                     return L10n.Instance["status.connecting_workbuddy"];
+                if (aggregate.FocusedAgent == AgentKind.DeepSeek && aggregate.Label == "CONNECTING")
+                    return L10n.Instance["status.connecting_deepseek"];
                 if (String.Equals(aggregate.Label, "PAUSED",
                     StringComparison.OrdinalIgnoreCase))
                 {
@@ -403,6 +416,8 @@ public sealed class DetailsWindow : Window
                 }
                 if (aggregate.FocusedAgent == AgentKind.OpenCode) return L10n.Instance["status.offline_opencode"];
                 if (aggregate.FocusedAgent == AgentKind.WorkBuddy) return L10n.Instance["status.offline_workbuddy"];
+                if (aggregate.FocusedAgent == AgentKind.DeepSeek) return L10n.Instance["status.offline_deepseek"];
+                if (aggregate.FocusedAgent == AgentKind.Antigravity) return L10n.Instance["status.offline_antigravity"];
                 return L10n.Instance["status.offline_codex"];
             }
             if (String.Equals(aggregate.Label, "STANDBY",
@@ -489,7 +504,12 @@ public sealed class DetailsWindow : Window
             {
                 RefreshGrokDetails();
             }
-            else if (currentAgent == AgentKind.Pi || currentAgent == AgentKind.OpenCode || currentAgent == AgentKind.WorkBuddy)
+            else if (currentAgent == AgentKind.Antigravity)
+            {
+                RefreshAntigravityQuota(true);
+            }
+            else if (currentAgent == AgentKind.Pi || currentAgent == AgentKind.OpenCode || currentAgent == AgentKind.WorkBuddy ||
+                currentAgent == AgentKind.DeepSeek)
             {
                 RefreshPiDetails();
             }
@@ -528,9 +548,14 @@ public sealed class DetailsWindow : Window
                 // Use the shared empty session area instead of placeholder metadata.
                 ShowSessionBody(true, null, null);
             }
-            else if (currentAgent == AgentKind.Pi || currentAgent == AgentKind.OpenCode || currentAgent == AgentKind.WorkBuddy)
+            else if (currentAgent == AgentKind.Pi || currentAgent == AgentKind.OpenCode || currentAgent == AgentKind.WorkBuddy ||
+                currentAgent == AgentKind.DeepSeek)
             {
                 ShowSessionBody(true, null, null);
+            }
+            else if (currentAgent == AgentKind.Antigravity)
+            {
+                RefreshAntigravityQuota(false);
             }
             else if (codexMetrics != null && codexMetrics.IsCustomApi)
             {
@@ -574,7 +599,7 @@ public sealed class DetailsWindow : Window
                     return session != null && session.Agent == currentAgent;
                 }).OrderBy(delegate(SessionSnapshot session)
                 {
-                    return currentAgent == AgentKind.OpenCode || currentAgent == AgentKind.WorkBuddy
+                    return currentAgent != AgentKind.Pi
                         ? CodexSessionMonitor.StatePriority(session.State) : 0;
                 }).ThenByDescending(delegate(SessionSnapshot session)
                 {
@@ -583,7 +608,7 @@ public sealed class DetailsWindow : Window
             string title = primary == null ? null
                 : (!String.IsNullOrWhiteSpace(primary.ProjectName)
                     ? primary.ProjectName
-                    : ProjectLeaf(primary.WorkingDirectory) ?? currentAgent.ToString());
+                    : ProjectLeaf(primary.WorkingDirectory) ?? (currentAgent == AgentKind.DeepSeek ? "DeepSeek Harness" : currentAgent.ToString()));
             string model = primary == null ||
                 String.IsNullOrWhiteSpace(primary.ModelName)
                 ? null : primary.ModelName;
@@ -745,6 +770,15 @@ public sealed class DetailsWindow : Window
             }
         }
 
+        private void RefreshAntigravityQuota(bool online)
+        {
+            HideSessionBody();
+            quotaGroup.Visibility = Visibility.Visible;
+            UsageMetrics metrics = online ? previewMetrics ?? AntigravityUsageMonitor.Instance.Read() : null;
+            ApplyQuotaMetrics(metrics ?? new UsageMetrics { ContextInputTokens = -1 }, "Gemini ");
+            SetContextPercent(false, 0);
+        }
+
         private void OnCodexUsageUpdated()
         {
             if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
@@ -843,7 +877,8 @@ public sealed class DetailsWindow : Window
             bool isStandby)
         {
             if (isOffline) return null;
-            if (isStandby && agent != AgentKind.Pi && agent != AgentKind.OpenCode && agent != AgentKind.WorkBuddy) return null;
+            if (isStandby && agent != AgentKind.Pi && agent != AgentKind.OpenCode && agent != AgentKind.WorkBuddy &&
+                agent != AgentKind.DeepSeek) return null;
             return sourcePercent;
         }
 
@@ -957,7 +992,8 @@ public sealed class DetailsWindow : Window
             {
                 return;
             }
-            Border[] borders = { codexSwitch, claudeSwitch, grokSwitch, piSwitch, openCodeSwitch, workBuddySwitch };
+            Border[] borders = { codexSwitch, claudeSwitch, grokSwitch, piSwitch, openCodeSwitch,
+                workBuddySwitch, deepSeekSwitch, antigravitySwitch };
             AgentKind[] agents = HaloSettings.SupportedAgents();
             for (int i = 0; i < borders.Length; i++)
             {
@@ -994,6 +1030,13 @@ public sealed class DetailsWindow : Window
             bool workBuddySelected = currentAgent == AgentKind.WorkBuddy;
             workBuddySwitch.Opacity = workBuddySelected ? 1.0 : 0.58;
             workBuddySwitchImage.Source = workBuddySelected ? workBuddyColorIcon : workBuddyGrayIcon;
+            bool deepSeekSelected = currentAgent == AgentKind.DeepSeek;
+            deepSeekSwitch.Opacity = deepSeekSelected ? 1.0 : 0.58;
+            deepSeekSwitchIcon.Fill = deepSeekSelected ? System.Windows.Media.Brushes.Black
+                : new SolidColorBrush(MediaColor.FromRgb(112, 132, 143));
+            bool antigravitySelected = currentAgent == AgentKind.Antigravity;
+            antigravitySwitch.Opacity = antigravitySelected ? 1.0 : 0.58;
+            antigravitySwitchImage.Source = antigravitySelected ? antigravityColorIcon : antigravityGrayIcon;
             MoveSwitchThumb(currentAgent);
         }
 
@@ -1047,7 +1090,20 @@ public sealed class DetailsWindow : Window
 
         private static double AgentSlotWidth(IList<AgentKind> agents)
         {
-            return agents != null && agents.Count > 5 ? 36 : 46;
+            double available = PanelWidth - 2 * (ShellMargin + ShellHorizontalPadding + ShellBorderWidth)
+                - ContextMeterWidth - HeaderGap;
+            return Math.Min(46, Math.Floor(available / Math.Max(1, agents == null ? 0 : agents.Count)));
+        }
+
+        internal void MeasureHeaderForTest(out double gap, out double meterRight)
+        {
+            shell.Measure(new System.Windows.Size(Width, Double.PositiveInfinity));
+            shell.Arrange(new Rect(0, 0, Width, shell.DesiredSize.Height));
+            double switchRight = agentSwitcher.TransformToAncestor(shell)
+                .Transform(new MediaPoint(agentSwitcher.ActualWidth, 0)).X;
+            double meterLeft = contextMeter.TransformToAncestor(shell).Transform(new MediaPoint()).X;
+            gap = meterLeft - switchRight;
+            meterRight = meterLeft + contextMeter.ActualWidth;
         }
 
         internal static double ResolveAgentSwitchThumbOffsetForTest(
@@ -1101,11 +1157,11 @@ public sealed class DetailsWindow : Window
                 : MediaColor.FromRgb(112, 132, 143));
         }
 
-        private void ApplyQuotaMetrics(UsageMetrics metrics)
+        private void ApplyQuotaMetrics(UsageMetrics metrics, string labelPrefix = "")
         {
             quotaGroup.VerticalAlignment = VerticalAlignment.Center;
-            fiveHourLabel.Text = L10n.Instance["quota.5h"];
-            weekLabel.Text = L10n.Instance["quota.weekly"];
+            fiveHourLabel.Text = labelPrefix + L10n.Instance["quota.5h"];
+            weekLabel.Text = labelPrefix + L10n.Instance["quota.weekly"];
             fiveHourRow.Visibility = Visibility.Visible;
             weekRow.Visibility = Visibility.Visible;
             fiveHourRow.Margin = new Thickness(0);
@@ -1390,10 +1446,8 @@ public sealed class DetailsWindow : Window
             agentSwitcher = shell;
             shell.Width = 230;
             shell.Height = 32;
-            shell.ColumnDefinitions.Add(new ColumnDefinition());
-            shell.ColumnDefinitions.Add(new ColumnDefinition());
-            shell.ColumnDefinitions.Add(new ColumnDefinition());
-            shell.ColumnDefinitions.Add(new ColumnDefinition());
+            int agentCount = HaloSettings.SupportedAgents().Length;
+            for (int i = 0; i < agentCount; i++) shell.ColumnDefinitions.Add(new ColumnDefinition());
             Border background = new Border
             {
                 CornerRadius = new CornerRadius(16),
@@ -1401,9 +1455,7 @@ public sealed class DetailsWindow : Window
                 BorderBrush = new SolidColorBrush(MediaColor.FromRgb(221, 233, 238)),
                 BorderThickness = new Thickness(1)
             };
-            shell.ColumnDefinitions.Add(new ColumnDefinition());
-            shell.ColumnDefinitions.Add(new ColumnDefinition());
-            Grid.SetColumnSpan(background, 6);
+            Grid.SetColumnSpan(background, agentCount);
             shell.Children.Add(background);
 
             thumbTransform = new TranslateTransform();
@@ -1427,18 +1479,13 @@ public sealed class DetailsWindow : Window
                     Color = MediaColor.FromRgb(66, 178, 205)
                 }
             };
-            Grid.SetColumnSpan(thumb, 6);
+            Grid.SetColumnSpan(thumb, agentCount);
             shell.Children.Add(thumb);
 
             Grid hitLayer = new Grid();
             agentSwitchHitLayer = hitLayer;
-            hitLayer.ColumnDefinitions.Add(new ColumnDefinition());
-            hitLayer.ColumnDefinitions.Add(new ColumnDefinition());
-            hitLayer.ColumnDefinitions.Add(new ColumnDefinition());
-            hitLayer.ColumnDefinitions.Add(new ColumnDefinition());
-            hitLayer.ColumnDefinitions.Add(new ColumnDefinition());
-            hitLayer.ColumnDefinitions.Add(new ColumnDefinition());
-            Grid.SetColumnSpan(hitLayer, 6);
+            for (int i = 0; i < agentCount; i++) hitLayer.ColumnDefinitions.Add(new ColumnDefinition());
+            Grid.SetColumnSpan(hitLayer, agentCount);
 
             Viewbox codexIconBox = CreateSwitchIcon(OpenAiBlossomIconPath, 18,
                 out codexIcon);
@@ -1523,6 +1570,43 @@ public sealed class DetailsWindow : Window
             workBuddySwitch.MouseLeftButtonUp += delegate { SelectAgent(AgentKind.WorkBuddy); };
             Grid.SetColumn(workBuddySwitch, 5);
             hitLayer.Children.Add(workBuddySwitch);
+            Viewbox deepSeekBox;
+            // Official Harness web favicon, extracted from the installed desktop bundle.
+            using (Stream resource = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("AgentHalo.DeepSeekIcon"))
+            using (var svg = System.Xml.XmlReader.Create(resource))
+            {
+                svg.ReadToFollowing("path", "http://www.w3.org/2000/svg");
+                deepSeekBox = CreateSwitchIcon(svg.GetAttribute("d"), 19, out deepSeekSwitchIcon);
+                SetGeometryFillRule(deepSeekSwitchIcon.Data, FillRule.Nonzero);
+            }
+            deepSeekSwitch = new Border { Background = System.Windows.Media.Brushes.Transparent,
+                Cursor = System.Windows.Input.Cursors.Hand, ToolTip = "DeepSeek Harness",
+                Child = deepSeekBox };
+            deepSeekSwitch.MouseLeftButtonUp += delegate { SelectAgent(AgentKind.DeepSeek); };
+            Grid.SetColumn(deepSeekSwitch, 6);
+            hitLayer.Children.Add(deepSeekSwitch);
+            using (Stream resource = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("AgentHalo.AntigravityIcon"))
+            using (var svg = System.Xml.XmlReader.Create(resource))
+            {
+                svg.ReadToFollowing("image", "http://www.w3.org/2000/svg");
+                string href = svg.GetAttribute("href", "http://www.w3.org/1999/xlink");
+                using (var png = new MemoryStream(Convert.FromBase64String(href.Substring(href.IndexOf(',') + 1))))
+                {
+                    var bitmap = new BitmapImage();
+                    bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                    bitmap.StreamSource = png; bitmap.DecodePixelWidth = 60;
+                    bitmap.EndInit(); bitmap.Freeze();
+                    antigravityColorIcon = bitmap;
+                    antigravityGrayIcon = CreateGrayscaleIcon(bitmap);
+                }
+            }
+            antigravitySwitchImage = new System.Windows.Controls.Image { Width = 18, Height = 18,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            antigravitySwitch = new Border { Background = System.Windows.Media.Brushes.Transparent,
+                Cursor = System.Windows.Input.Cursors.Hand, ToolTip = "Antigravity", Child = antigravitySwitchImage };
+            antigravitySwitch.MouseLeftButtonUp += delegate { SelectAgent(AgentKind.Antigravity); };
+            Grid.SetColumn(antigravitySwitch, 7);
+            hitLayer.Children.Add(antigravitySwitch);
             shell.Children.Add(hitLayer);
             return shell;
         }
