@@ -9,6 +9,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
@@ -40,11 +41,22 @@ public sealed class HaloWindow : Window
         private readonly PiStatusMonitor piMonitor;
         private readonly OpenCodeMonitor openCodeMonitor = new OpenCodeMonitor();
         private readonly WorkBuddyMonitor workBuddyMonitor = new WorkBuddyMonitor();
+        private readonly DeepSeekMonitor deepSeekMonitor = new DeepSeekMonitor();
+        private Forms.ToolStripMenuItem deepSeekAgentItem;
+        private Forms.ToolStripMenuItem enabledDeepSeekAgentItem;
+        private readonly AntigravityMonitor antigravityMonitor = new AntigravityMonitor();
+        private Forms.ToolStripMenuItem antigravityAgentItem;
+        private Forms.ToolStripMenuItem enabledAntigravityAgentItem;
         private Forms.ToolStripMenuItem workBuddyAgentItem;
         private Forms.ToolStripMenuItem enabledWorkBuddyAgentItem;
         private Forms.ToolStripMenuItem openCodeAgentItem;
         private Forms.ToolStripMenuItem enabledOpenCodeAgentItem;
         private readonly PiRuntimeMonitor piRuntimeMonitor;
+        private readonly AttentionAutoSwitch attentionAutoSwitch = new AttentionAutoSwitch();
+        private readonly BackgroundHookAttentionReader backgroundHookAttention = new BackgroundHookAttentionReader();
+        private Task<List<AggregateSnapshot>> pendingHookAttention;
+        private DateTime hookAttentionStartedUtc;
+        private DateTime nextAttentionPollUtc;
         private readonly HaloVisual visual;
         private readonly DetailsWindow details;
         private readonly Forms.NotifyIcon tray;
@@ -117,7 +129,10 @@ public sealed class HaloWindow : Window
             grokMonitor = new GrokHookStatusMonitor();
             piMonitor = new PiStatusMonitor();
             piRuntimeMonitor = new PiRuntimeMonitor();
-            monitor.Changed += delegate { RefreshState(); };
+            monitor.Changed += delegate
+            {
+                if (!settings.Paused && settings.GetFocusedAgent() == AgentKind.Codex) RefreshState();
+            };
             foregroundTimer = new DispatcherTimer(DispatcherPriority.Background);
             foregroundTimer.Interval = TimeSpan.FromMilliseconds(300);
             foregroundTimer.Tick += OnForegroundTick;
@@ -252,6 +267,7 @@ public sealed class HaloWindow : Window
             {
                 return;
             }
+            if (PollAttentionAutoSwitch()) return;
             AgentKind focusedAgent = settings.GetFocusedAgent();
             if (focusedAgent == AgentKind.ClaudeCode)
             {
@@ -295,7 +311,8 @@ public sealed class HaloWindow : Window
                 }
                 return;
             }
-            if (focusedAgent == AgentKind.OpenCode || focusedAgent == AgentKind.WorkBuddy)
+            if (focusedAgent == AgentKind.OpenCode || focusedAgent == AgentKind.WorkBuddy ||
+                focusedAgent == AgentKind.DeepSeek || focusedAgent == AgentKind.Antigravity)
             {
                 RefreshState();
                 return;
@@ -340,6 +357,49 @@ public sealed class HaloWindow : Window
                 RefreshState();
             }
             codexWasForeground = codexIsForeground;
+        }
+
+        private bool PollAttentionAutoSwitch()
+        {
+            if (!settings.AutoSwitchOnAttention || demoState.HasValue) return false;
+            DateTime now = DateTime.UtcNow;
+            if (now < nextAttentionPollUtc) return false;
+            nextAttentionPollUtc = now.AddMilliseconds(1200);
+            var enabled = new HashSet<AgentKind>(settings.GetEnabledAgents());
+            AgentKind focused = settings.GetFocusedAgent();
+            var states = new List<AggregateSnapshot>();
+            if (aggregate != null && aggregate.FocusedAgent == focused) states.Add(aggregate);
+            if (pendingHookAttention != null && pendingHookAttention.IsCompleted)
+            {
+                if (AttentionAutoSwitch.HasFreshResult(pendingHookAttention, hookAttentionStartedUtc, now))
+                    states.AddRange(pendingHookAttention.Result.Where(s => s.FocusedAgent != focused));
+                pendingHookAttention = null;
+            }
+            if (pendingHookAttention == null)
+            {
+                AgentKind[] hooks = enabled.Where(a => a != focused && BackgroundHookAttentionReader.CanRead(a)).ToArray();
+                if (hooks.Length > 0)
+                {
+                    hookAttentionStartedUtc = now;
+                    pendingHookAttention = Task.Run(() => backgroundHookAttention.Read(hooks));
+                }
+            }
+            foreach (AgentKind agent in enabled)
+            {
+                if (agent == focused) continue;
+                switch (agent)
+                {
+                    case AgentKind.Codex: states.Add(monitor.GetAggregate(settings)); break;
+                    case AgentKind.OpenCode: states.Add(openCodeMonitor.ReadBackgroundAttention()); break;
+                    case AgentKind.WorkBuddy: states.Add(workBuddyMonitor.ReadBackgroundAttention()); break;
+                    case AgentKind.DeepSeek: states.Add(deepSeekMonitor.ReadBackgroundAttention()); break;
+                    case AgentKind.Antigravity: states.Add(antigravityMonitor.ReadBackgroundAttention()); break;
+                }
+            }
+            AgentKind? target = attentionAutoSwitch.Observe(states, enabled, focused);
+            if (!target.HasValue) return false;
+            SetFocusedAgent(target.Value);
+            return true;
         }
 
         private static bool IsCodexForeground()
@@ -557,10 +617,14 @@ public sealed class HaloWindow : Window
                 return;
             }
 
-            if (settings.GetFocusedAgent() == AgentKind.OpenCode || settings.GetFocusedAgent() == AgentKind.WorkBuddy)
+            AgentKind localAgent = settings.GetFocusedAgent();
+            if (localAgent == AgentKind.OpenCode || localAgent == AgentKind.WorkBuddy ||
+                localAgent == AgentKind.DeepSeek || localAgent == AgentKind.Antigravity)
             {
-                aggregate = settings.GetFocusedAgent() == AgentKind.WorkBuddy
-                    ? workBuddyMonitor.Aggregate(settings.Paused) : openCodeMonitor.Aggregate(settings.Paused);
+                if (localAgent == AgentKind.Antigravity) aggregate = antigravityMonitor.Aggregate(settings.Paused);
+                else if (localAgent == AgentKind.DeepSeek) aggregate = deepSeekMonitor.Aggregate(settings.Paused);
+                else if (localAgent == AgentKind.WorkBuddy) aggregate = workBuddyMonitor.Aggregate(settings.Paused);
+                else aggregate = openCodeMonitor.Aggregate(settings.Paused);
                 if (demoState.HasValue)
                 {
                     aggregate.State = demoState.Value;
@@ -757,6 +821,18 @@ public sealed class HaloWindow : Window
 
         private void ActivateFocusedAgent()
         {
+            if (settings.GetFocusedAgent() == AgentKind.Antigravity)
+            {
+                int pid = antigravityMonitor.HostPid();
+                if (!settings.Paused && pid > 0) ActivateHostProcess(pid);
+                return;
+            }
+            if (settings.GetFocusedAgent() == AgentKind.DeepSeek)
+            {
+                int pid = deepSeekMonitor.HostPid();
+                if (!settings.Paused && pid > 0) ActivateHostProcess(pid);
+                return;
+            }
             if (settings.GetFocusedAgent() == AgentKind.WorkBuddy)
             {
                 int pid = workBuddyMonitor.HostPid();
@@ -954,7 +1030,8 @@ public sealed class HaloWindow : Window
         {
             AgentKind focused = settings.GetFocusedAgent();
             if (focused == AgentKind.ClaudeCode || focused == AgentKind.Grok ||
-                focused == AgentKind.Pi || focused == AgentKind.OpenCode || focused == AgentKind.WorkBuddy)
+                focused == AgentKind.Pi || focused == AgentKind.OpenCode || focused == AgentKind.WorkBuddy ||
+                focused == AgentKind.DeepSeek || focused == AgentKind.Antigravity)
             {
                 return detailsAggregate == null || detailsAggregate.Sessions == null
                     ? new List<SessionSnapshot>() : detailsAggregate.Sessions;
@@ -1163,9 +1240,13 @@ public sealed class HaloWindow : Window
 
         private AggregateSnapshot GetClaudeAggregate(ISet<string> liveSessionIds)
         {
-            DateTime now = DateTime.UtcNow;
-            List<SessionSnapshot> merged = ClaudeStatusSourceMerger.Merge(
-                claudeMonitor.Snapshots(), claudeTranscriptMonitor.Snapshots());
+            return BuildClaudeAggregate(ClaudeStatusSourceMerger.Merge(claudeMonitor.Snapshots(),
+                claudeTranscriptMonitor.Snapshots()), liveSessionIds, settings.Paused, DateTime.UtcNow);
+        }
+
+        internal static AggregateSnapshot BuildClaudeAggregate(List<SessionSnapshot> merged,
+            ISet<string> liveSessionIds, bool paused, DateTime now)
+        {
             List<SessionSnapshot> sessions = merged
                 .Where(delegate(SessionSnapshot snapshot)
                 {
@@ -1187,7 +1268,7 @@ public sealed class HaloWindow : Window
             AggregateSnapshot result = new AggregateSnapshot();
             result.FocusedAgent = AgentKind.ClaudeCode;
             result.Sessions = sessions;
-            if (settings.Paused)
+            if (paused)
             {
                 result.State = HaloState.Idle;
                 result.Label = "PAUSED";
@@ -1669,9 +1750,30 @@ public sealed class HaloWindow : Window
                 }));
             };
             menu.Items.Add(pause);
+            var switchOnAttention = new Forms.ToolStripMenuItem(L10n.Instance["menu.auto_switch_attention"])
+            {
+                CheckOnClick = true, Checked = settings.AutoSwitchOnAttention
+            };
+            switchOnAttention.Click += delegate
+            {
+                bool enable = switchOnAttention.Checked;
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    settings.AutoSwitchOnAttention = enable;
+                    attentionAutoSwitch.Reset();
+                    nextAttentionPollUtc = DateTime.MinValue;
+                    UpdateFocusedAgentMonitoring();
+                    SettingsStorage.Save(settings);
+                }));
+            };
+            menu.Items.Add(switchOnAttention);
 
             Forms.ToolStripMenuItem enabledAgentMenu =
                 new Forms.ToolStripMenuItem(L10n.Instance["menu.enabled_agents"]);
+            var detectRunning = new Forms.ToolStripMenuItem(L10n.Instance["menu.detect_running_agents"]);
+            detectRunning.Click += delegate { Dispatcher.BeginInvoke(new Action(() => DetectRunningAgents(detectRunning))); };
+            enabledAgentMenu.DropDownItems.Add(detectRunning);
+            enabledAgentMenu.DropDownItems.Add(new Forms.ToolStripSeparator());
             enabledCodexAgentItem = CreateEnabledAgentItem(
                 AgentKind.Codex, "Codex");
             enabledClaudeAgentItem = CreateEnabledAgentItem(
@@ -1688,6 +1790,10 @@ public sealed class HaloWindow : Window
             enabledAgentMenu.DropDownItems.Add(enabledOpenCodeAgentItem);
             enabledWorkBuddyAgentItem = CreateEnabledAgentItem(AgentKind.WorkBuddy, "WorkBuddy");
             enabledAgentMenu.DropDownItems.Add(enabledWorkBuddyAgentItem);
+            enabledDeepSeekAgentItem = CreateEnabledAgentItem(AgentKind.DeepSeek, "DeepSeek Harness");
+            enabledAgentMenu.DropDownItems.Add(enabledDeepSeekAgentItem);
+            enabledAntigravityAgentItem = CreateEnabledAgentItem(AgentKind.Antigravity, "Antigravity");
+            enabledAgentMenu.DropDownItems.Add(enabledAntigravityAgentItem);
             menu.Items.Add(enabledAgentMenu);
 
             Forms.ToolStripMenuItem agentMenu =
@@ -1733,7 +1839,13 @@ public sealed class HaloWindow : Window
             agentMenu.DropDownItems.Add(openCodeAgentItem);
             workBuddyAgentItem = new Forms.ToolStripMenuItem("WorkBuddy");
             workBuddyAgentItem.Click += delegate { Dispatcher.BeginInvoke(new Action(delegate { SetFocusedAgent(AgentKind.WorkBuddy); })); };
+            deepSeekAgentItem = new Forms.ToolStripMenuItem("DeepSeek Harness");
+            deepSeekAgentItem.Click += delegate { Dispatcher.BeginInvoke(new Action(delegate { SetFocusedAgent(AgentKind.DeepSeek); })); };
             agentMenu.DropDownItems.Add(workBuddyAgentItem);
+            agentMenu.DropDownItems.Add(deepSeekAgentItem);
+            antigravityAgentItem = new Forms.ToolStripMenuItem("Antigravity");
+            antigravityAgentItem.Click += delegate { Dispatcher.BeginInvoke(new Action(delegate { SetFocusedAgent(AgentKind.Antigravity); })); };
+            agentMenu.DropDownItems.Add(antigravityAgentItem);
             menu.Items.Add(agentMenu);
 
             // Language submenu
@@ -1816,6 +1928,8 @@ public sealed class HaloWindow : Window
             UpdateFocusedAgentMonitoring();
             ConfigureFocusedUsageProvider(agent);
             RefreshState();
+            if (!settings.Paused && !demoState.HasValue && settings.AutoSwitchOnAttention)
+                attentionAutoSwitch.Observe(new[] { aggregate }, new HashSet<AgentKind>(settings.GetEnabledAgents()), agent);
             if (details.IsVisible)
             {
                 PositionDetails();
@@ -1844,6 +1958,12 @@ public sealed class HaloWindow : Window
             workBuddyAgentItem.Checked = focused == AgentKind.WorkBuddy;
             workBuddyAgentItem.Visible = settings.IsAgentEnabled(AgentKind.WorkBuddy);
             enabledWorkBuddyAgentItem.Checked = settings.IsAgentEnabled(AgentKind.WorkBuddy);
+            deepSeekAgentItem.Checked = focused == AgentKind.DeepSeek;
+            deepSeekAgentItem.Visible = settings.IsAgentEnabled(AgentKind.DeepSeek);
+            enabledDeepSeekAgentItem.Checked = settings.IsAgentEnabled(AgentKind.DeepSeek);
+            antigravityAgentItem.Checked = focused == AgentKind.Antigravity;
+            antigravityAgentItem.Visible = settings.IsAgentEnabled(AgentKind.Antigravity);
+            enabledAntigravityAgentItem.Checked = settings.IsAgentEnabled(AgentKind.Antigravity);
 
             if (enabledCodexAgentItem != null)
             {
@@ -1874,28 +1994,54 @@ public sealed class HaloWindow : Window
                         item.Checked = true;
                         return;
                     }
-                    SuspendFocusedUsageProviders();
-                    details.SetEnabledAgents(settings.GetEnabledAgents());
-                    UpdateFocusedAgentMonitoring();
-                    ConfigureFocusedUsageProvider(settings.GetFocusedAgent());
-                    SettingsStorage.Save(settings);
-                    UpdateAgentMenuChecks();
-                    RefreshState();
-                    if (details.IsVisible)
-                    {
-                        AggregateSnapshot detailsAggregate = displayAggregate ?? aggregate;
-                        details.UpdateContent(detailsAggregate,
-                            DetailsSessions(detailsAggregate));
-                        PositionDetails();
-                    }
+                    ApplyEnabledAgents();
                 }));
             };
             return item;
         }
 
+        private async void DetectRunningAgents(Forms.ToolStripMenuItem item)
+        {
+            if (!item.Enabled) return;
+            item.Enabled = false;
+            var before = settings.GetEnabledAgents();
+            try
+            {
+                var detected = await System.Threading.Tasks.Task.Run(() => RunningAgentDetection.Scan());
+                if (item.IsDisposed || !before.SequenceEqual(settings.GetEnabledAgents())) return;
+                if (settings.ReplaceEnabledAgents(detected)) ApplyEnabledAgents();
+                else tray.ShowBalloonTip(2500, "Agent Halo", L10n.Instance["menu.no_running_agents"], Forms.ToolTipIcon.Info);
+            }
+            catch (Exception ex) { SettingsStorage.Log("Running agent detection: " + ex.Message); }
+            finally { if (!item.IsDisposed) item.Enabled = true; }
+        }
+
+        private void ApplyEnabledAgents()
+        {
+            SuspendFocusedUsageProviders();
+            details.SetEnabledAgents(settings.GetEnabledAgents());
+            UpdateFocusedAgentMonitoring();
+            ConfigureFocusedUsageProvider(settings.GetFocusedAgent());
+            SettingsStorage.Save(settings);
+            UpdateAgentMenuChecks();
+            RefreshState();
+            if (details.IsVisible)
+            {
+                AggregateSnapshot detailsAggregate = displayAggregate ?? aggregate;
+                details.UpdateContent(detailsAggregate, DetailsSessions(detailsAggregate));
+                PositionDetails();
+            }
+        }
+
         private bool openCodePluginConfigured;
+        private bool antigravityHookConfigured;
         private void UpdateFocusedAgentMonitoring()
         {
+            if (!antigravityHookConfigured && settings.IsAgentEnabled(AgentKind.Antigravity) && !settings.Paused)
+            {
+                antigravityHookConfigured = true;
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate { AntigravityHook.Configure(); });
+            }
             if (!openCodePluginConfigured && settings.IsAgentEnabled(AgentKind.OpenCode) && !settings.Paused)
             {
                 openCodePluginConfigured = true;
@@ -1903,7 +2049,7 @@ public sealed class HaloWindow : Window
             }
             if (ShouldRunCodexMonitor(settings))
             {
-                monitor.Start();
+                monitor.Start(settings.GetFocusedAgent() != AgentKind.Codex);
             }
             else
             {
@@ -1914,7 +2060,7 @@ public sealed class HaloWindow : Window
         internal static bool ShouldRunCodexMonitor(HaloSettings candidate)
         {
             return candidate != null && !candidate.Paused &&
-                candidate.GetFocusedAgent() == AgentKind.Codex &&
+                (candidate.GetFocusedAgent() == AgentKind.Codex || candidate.AutoSwitchOnAttention) &&
                 candidate.IsAgentEnabled(AgentKind.Codex);
         }
 

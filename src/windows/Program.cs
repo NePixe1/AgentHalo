@@ -42,9 +42,34 @@ public static class Program
         public static int Main()
         {
             string[] args = Environment.GetCommandLineArgs();
+            if (args.Length >= 3 && args[1] == "--running-agents")
+            {
+                File.WriteAllLines(args[2], RunningAgentDetection.Scan().Select(HaloSettings.AgentKey));
+                return 0;
+            }
+            if (args.Length >= 3 && args[1] == "--opencode-snapshot")
+            {
+                return new OpenCodeMonitor().WriteSnapshot(args[2]);
+            }
             if (args.Length >= 3 && args[1] == "--workbuddy-snapshot")
             {
                 return WorkBuddyChecks.WriteSnapshot(args[2]);
+            }
+            if (args.Length >= 3 && args[1] == "--deepseek-snapshot")
+            {
+                return new DeepSeekMonitor().WriteSnapshot(args[2]);
+            }
+            if (args.Length >= 3 && args[1] == "--antigravity-snapshot")
+            {
+                return new AntigravityMonitor().WriteSnapshot(args[2]);
+            }
+            if (args.Length >= 3 && args[1] == "--antigravity-usage-snapshot")
+            {
+                return AntigravityUsageMonitor.WriteSnapshot(args[2]);
+            }
+            if (args.Length >= 3 && args[1] == "--antigravity-hook")
+            {
+                return AntigravityHook.WriteFromStandardInput(args[2]);
             }
             if (args.Length >= 3 && args[1] == "--claude-hook")
             {

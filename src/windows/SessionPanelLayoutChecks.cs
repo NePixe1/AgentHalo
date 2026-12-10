@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -9,6 +10,24 @@ namespace CodexHalo
     {
         internal static void Run()
         {
+            var panel = new DetailsWindow();
+            try
+            {
+                AgentKind[] agents = HaloSettings.SupportedAgents();
+                double expectedMeterRight = 0;
+                for (int count = 1; count <= agents.Length; count++)
+                {
+                    panel.SetEnabledAgents(agents.Take(count));
+                    double gap, meterRight;
+                    panel.MeasureHeaderForTest(out gap, out meterRight);
+                    Check(gap >= 9.99, "header gap with " + count + " agents");
+                    if (count == 1) expectedMeterRight = meterRight;
+                    Check(Math.Abs(meterRight - expectedMeterRight) < 0.01,
+                        "context stays right-aligned with " + count + " agents");
+                }
+            }
+            finally { panel.Close(); }
+
             Border empty, card;
             TextBlock emptyText, title, model, input, output;
             Grid footer;

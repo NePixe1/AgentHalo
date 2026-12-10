@@ -149,6 +149,11 @@ public static class ClaudeHookStatusWriter
                 record["toolName"] = String.IsNullOrEmpty(toolName) ? null : toolName;
                 record["notificationType"] = String.IsNullOrEmpty(notificationType)
                     ? null : notificationType;
+                if (!isGrok && (resolvedEvent == "Elicitation" || resolvedEvent == "ElicitationResult"))
+                {
+                    record["elicitationId"] = FirstString(Value(payload, "elicitation_id"),
+                        Value(payload, "mcp_server_name"), "default");
+                }
                 record["errorText"] = String.IsNullOrEmpty(errorText) ? null : errorText;
                 record["model"] = String.IsNullOrEmpty(model) ? null : model;
                 string permissionMode = FirstString(Value(payload, "permission_mode"),
@@ -328,6 +333,8 @@ public static class ClaudeHookConfigurator
             new HookSpec("Notification", null),
             new HookSpec("PermissionRequest", null),
             new HookSpec("PermissionDenied", null),
+            new HookSpec("Elicitation", null),
+            new HookSpec("ElicitationResult", null),
             new HookSpec("Stop", null),
             new HookSpec("StopFailure", null),
             new HookSpec("SessionEnd", null),
@@ -448,7 +455,7 @@ public static class ClaudeHookConfigurator
         // JavaScriptSerializer has no indented output, so we re-emit its compact
         // JSON with two-space indentation. Keeps ~/.claude/settings.json readable
         // for users who maintain and swap several hand-edited variants.
-        private static string PrettyPrintJson(string compact)
+        internal static string PrettyPrintJson(string compact)
         {
             if (String.IsNullOrWhiteSpace(compact))
             {
@@ -731,6 +738,7 @@ public sealed class ClaudeHookStatusReducer
         private DateTime thinkingVisibleUntilUtc;
         private string pendingWorkingAction;
         private bool permissionPrompt;
+        private readonly HashSet<string> pendingElicitations = new HashSet<string>(StringComparer.Ordinal);
         private bool? wasActiveBeforeCompaction;
 
         public SessionSnapshot Snapshot { get; private set; }
@@ -767,7 +775,14 @@ public sealed class ClaudeHookStatusReducer
             Snapshot.LastEventUtc = eventUtc;
             UpdateIdentity(root);
 
-            switch (StringValue(root, "event"))
+            string eventName = StringValue(root, "event");
+            switch (eventName)
+            {
+                case "SessionStart": case "UserPromptSubmit": case "Stop": case "StopFailure": case "SessionEnd":
+                    pendingElicitations.Clear();
+                    break;
+            }
+            switch (eventName)
             {
                 case "SessionStart":
                     if (wasActiveBeforeCompaction.HasValue)
@@ -876,6 +891,16 @@ public sealed class ClaudeHookStatusReducer
                 case "Notification":
                     ReduceNotification(root);
                     break;
+                case "Elicitation":
+                    pendingElicitations.Add(StringValue(root, "elicitationId"));
+                    break;
+                case "ElicitationResult":
+                    if (pendingElicitations.Remove(StringValue(root, "elicitationId")) && pendingElicitations.Count == 0)
+                    {
+                        Snapshot.State = permissionPrompt ? HaloState.Attention : HaloState.Thinking;
+                        Snapshot.Action = permissionPrompt ? "Awaiting permission" : "Thinking";
+                    }
+                    break;
                 case "PermissionRequest":
                     wasActiveBeforeCompaction = null;
                     permissionPrompt = true;
@@ -977,11 +1002,21 @@ public sealed class ClaudeHookStatusReducer
                     }
                     break;
             }
+            if (pendingElicitations.Count > 0)
+            {
+                pendingWorkingAction = null;
+                workingVisibleUntilUtc = DateTime.MinValue;
+                thinkingVisibleUntilUtc = DateTime.MinValue;
+                Snapshot.State = HaloState.Attention;
+                Snapshot.Action = "Waiting for user";
+                Snapshot.Active = true;
+                Snapshot.CompletedUtc = DateTime.MinValue;
+            }
         }
 
         public void ApplyWorkingVisibility(DateTime nowUtc)
         {
-            if (!Snapshot.Active)
+            if (!Snapshot.Active || pendingElicitations.Count > 0)
             {
                 return;
             }

@@ -9,6 +9,8 @@ const maxLogBytes = 2 * 1024 * 1024;
 
 export default function registerAgentHaloPiStatus(pi: any) {
   let state = "idle";
+  let stateDetails: JsonRecord = {};
+  let waitingForUser = false;
 
   const terminalFailure = (assistant: any): JsonRecord | null => {
     const stopReason = assistant?.stopReason;
@@ -33,9 +35,7 @@ export default function registerAgentHaloPiStatus(pi: any) {
     return null;
   };
 
-  const writeStatus = (event: string, nextState: string, ctx: any,
-    extra: JsonRecord = {}) => {
-    state = nextState;
+  const publishStatus = (event: string, ctx: any) => {
     try {
       const context = ctx.getContextUsage?.() ?? null;
       // Only publish context fields as a complete set. A lone model.contextWindow
@@ -52,7 +52,7 @@ export default function registerAgentHaloPiStatus(pi: any) {
         timestamp: new Date().toISOString(),
         source: "pi-extension",
         event,
-        state,
+        state: waitingForUser ? "attention" : state,
         pid: process.pid,
         sessionId: ctx.sessionManager?.getSessionId?.() ?? null,
         cwd: ctx.cwd ?? process.cwd(),
@@ -65,7 +65,7 @@ export default function registerAgentHaloPiStatus(pi: any) {
         outputTokens: usage.output ?? null,
         cacheRead: usage.cacheRead ?? null,
         cacheWrite: usage.cacheWrite ?? null,
-        ...extra,
+        ...stateDetails,
       };
       mkdirSync(dirname(logPath), { recursive: true });
       if (existsSync(logPath) && statSync(logPath).size >= maxLogBytes) {
@@ -77,11 +77,39 @@ export default function registerAgentHaloPiStatus(pi: any) {
     }
   };
 
-  pi.on("session_start", (_event: any, ctx: any) =>
-    writeStatus("session_start", "idle", ctx));
-  pi.on("session_shutdown", (event: any, ctx: any) =>
+  const writeStatus = (event: string, nextState: string, ctx: any,
+    extra: JsonRecord = {}) => {
+    state = nextState;
+    stateDetails = extra;
+    publishStatus(event, ctx);
+  };
+
+  pi.on("session_start", (_event: any, ctx: any) => {
+    waitingForUser = false;
+    writeStatus("session_start", "idle", ctx);
+  });
+  pi.on("session_shutdown", (event: any, ctx: any) => {
+    waitingForUser = false;
     writeStatus("session_shutdown", "offline", ctx,
-      { reason: event?.reason ?? null }));
+      { reason: event?.reason ?? null });
+  });
+
+  // Pi coalesces overlapping dialogs into one waiting span. Keep tracking
+  // task activity underneath it so another tool cannot dismiss the alert.
+  pi.on("ui_prompt_start", (_event: any, ctx: any) => {
+    if (waitingForUser || state === "offline") return;
+    if (state === "done") {
+      state = "idle";
+      stateDetails = {};
+    }
+    waitingForUser = true;
+    publishStatus("ui_prompt_start", ctx);
+  });
+  pi.on("ui_prompt_end", (_event: any, ctx: any) => {
+    if (!waitingForUser) return;
+    waitingForUser = false;
+    publishStatus("ui_prompt_end", ctx);
+  });
   // `input` fires for queued prompts and before Pi finishes model/provider
   // preflight. Wait for the authoritative agent lifecycle so rejected or
   // queued input cannot publish false thinking activity.
@@ -133,5 +161,5 @@ export default function registerAgentHaloPiStatus(pi: any) {
   });
 
   pi.on("model_select", (_event: any, ctx: any) =>
-    writeStatus("model_select", state, ctx));
+    publishStatus("model_select", ctx));
 }

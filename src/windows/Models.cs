@@ -35,7 +35,9 @@ public enum AgentKind
         Grok,
         Pi,
         OpenCode,
-        WorkBuddy
+        WorkBuddy,
+        DeepSeek,
+        Antigravity
     }
 
 public enum AgentPresenceState
@@ -80,7 +82,9 @@ public enum AgentEvidenceSource
         GrokHook,
         PiExtension,
         OpenCodePlugin,
-        WorkBuddyStore
+        WorkBuddyStore,
+        DeepSeekSession,
+        AntigravitySession
     }
 
 public enum AgentAttentionReason
