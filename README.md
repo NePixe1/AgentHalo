@@ -56,7 +56,7 @@ Download the [latest GitHub release](https://github.com/NePixe1/AgentHalo/releas
 2. Extract the whole archive (do not run from inside the ZIP).
 3. Double-click `AgentHalo.exe`. The halo appears near the upper-right of the primary display.
 
-For the Antigravity desktop app, enable **Antigravity** in the tray's **Monitored Agents** menu. Agent Halo adds its own group to `~/.gemini/config/hooks.json` and reads local conversation state for the status light. With Antigravity selected, the panel shows the Gemini five-hour and weekly limits from the running desktop app. Unavailable limits show no data.
+For the Antigravity desktop app, enable **Antigravity** in the tray's **Monitored Agents** menu. Agent Halo adds its own group to `~/.gemini/config/hooks.json` and reads local conversation state for the status light. With Antigravity selected, the panel shows separate five-hour and weekly limits for Gemini and Claude / GPT from the running desktop app. Unavailable limits show no data.
 
 ### macOS
 

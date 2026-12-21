@@ -181,6 +181,9 @@ public sealed class DetailsWindow : Window
         private Grid agentSwitchHitLayer;
         private readonly List<AgentKind> enabledAgents;
         private readonly StackPanel quotaGroup;
+        private readonly StackPanel antigravityQuotas;
+        private readonly AntigravityQuotaSection geminiQuota;
+        private readonly AntigravityQuotaSection claudeGptQuota;
         private readonly Grid dataLayer;
         /// <summary>Shared fixed-height session body host for populated and empty states.</summary>
         private readonly Grid sessionBodySlot;
@@ -198,6 +201,7 @@ public sealed class DetailsWindow : Window
         private const double SessionBodyHeight = 59;
         private readonly DispatcherTimer quotaTimer;
         private UsageMetrics previewMetrics;
+        private AntigravityQuotaSnapshot previewAntigravityQuotas;
         private ClaudeCodeMetrics previewClaudeMetrics;
         private CodexCustomApiMetrics previewCodexCustomMetrics;
         private AgentKind currentAgent;
@@ -303,6 +307,21 @@ public sealed class DetailsWindow : Window
             weekRow.Margin = new Thickness(0, 8, 0, 0);
             quotaGroup.Children.Add(weekRow);
 
+            geminiQuota = new AntigravityQuotaSection("Gemini");
+            claudeGptQuota = new AntigravityQuotaSection("Claude / GPT");
+            antigravityQuotas = new StackPanel
+            {
+                Margin = new Thickness(0, 3, 0, 7),
+                Visibility = Visibility.Collapsed
+            };
+            antigravityQuotas.Children.Add(geminiQuota.Panel);
+            antigravityQuotas.Children.Add(new Border
+            {
+                Height = 1, Margin = new Thickness(0, 8, 0, 6),
+                Background = new SolidColorBrush(MediaColor.FromArgb(100, 184, 202, 211))
+            });
+            antigravityQuotas.Children.Add(claudeGptQuota.Panel);
+
             sessionBodySlot = CreateSessionBodySlot(
                 out emptyBody, out emptyBodyText,
                 out sessionCard, out sessionCardTitle,
@@ -314,6 +333,7 @@ public sealed class DetailsWindow : Window
             dataLayer.Height = SessionBodyHeight + 8;
             dataLayer.VerticalAlignment = VerticalAlignment.Top;
             dataLayer.Children.Add(quotaGroup);
+            dataLayer.Children.Add(antigravityQuotas);
             dataLayer.Children.Add(sessionBodySlot);
             body.Children.Add(dataLayer);
             agentContentTransition = new AgentContentTransition(bodyStage, body,
@@ -491,6 +511,9 @@ public sealed class DetailsWindow : Window
 
         private void RefreshSupplementalData()
         {
+            bool antigravity = currentAgent == AgentKind.Antigravity;
+            dataLayer.Height = antigravity ? Double.NaN : SessionBodyHeight + 8;
+            if (!antigravity) antigravityQuotas.Visibility = Visibility.Collapsed;
             if (IsOfflineAggregate(currentAggregate))
             {
                 ApplyOfflinePlaceholders();
@@ -773,10 +796,18 @@ public sealed class DetailsWindow : Window
         private void RefreshAntigravityQuota(bool online)
         {
             HideSessionBody();
-            quotaGroup.Visibility = Visibility.Visible;
-            UsageMetrics metrics = online ? previewMetrics ?? AntigravityUsageMonitor.Instance.Read() : null;
-            ApplyQuotaMetrics(metrics ?? new UsageMetrics { ContextInputTokens = -1 }, "Gemini ");
+            quotaGroup.Visibility = Visibility.Collapsed;
+            antigravityQuotas.Visibility = Visibility.Visible;
+            AntigravityQuotaSnapshot metrics = online
+                ? previewAntigravityQuotas ?? AntigravityUsageMonitor.Instance.Read() : null;
+            geminiQuota.Update(metrics == null ? null : metrics.Gemini);
+            claudeGptQuota.Update(metrics == null ? null : metrics.ClaudeGpt);
             SetContextPercent(false, 0);
+        }
+
+        internal void SetPreviewAntigravityQuotas(AntigravityQuotaSnapshot metrics)
+        {
+            previewAntigravityQuotas = metrics;
         }
 
         private void OnCodexUsageUpdated()
@@ -1157,11 +1188,11 @@ public sealed class DetailsWindow : Window
                 : MediaColor.FromRgb(112, 132, 143));
         }
 
-        private void ApplyQuotaMetrics(UsageMetrics metrics, string labelPrefix = "")
+        private void ApplyQuotaMetrics(UsageMetrics metrics)
         {
             quotaGroup.VerticalAlignment = VerticalAlignment.Center;
-            fiveHourLabel.Text = labelPrefix + L10n.Instance["quota.5h"];
-            weekLabel.Text = labelPrefix + L10n.Instance["quota.weekly"];
+            fiveHourLabel.Text = L10n.Instance["quota.5h"];
+            weekLabel.Text = L10n.Instance["quota.weekly"];
             fiveHourRow.Visibility = Visibility.Visible;
             weekRow.Visibility = Visibility.Visible;
             fiveHourRow.Margin = new Thickness(0);
@@ -1252,6 +1283,37 @@ public sealed class DetailsWindow : Window
             Grid.SetRow(bar, 1);
             grid.Children.Add(bar);
             return grid;
+        }
+
+        private sealed class AntigravityQuotaSection
+        {
+            internal readonly StackPanel Panel = new StackPanel();
+            private readonly TextBlock firstLabel, firstReset, firstValue;
+            private readonly TextBlock weekLabel, weekReset, weekValue;
+            private readonly RoundedMeter firstBar, weekBar;
+
+            internal AntigravityQuotaSection(string title)
+            {
+                var heading = NewText(title, 12, MediaColor.FromRgb(40, 52, 60), FontWeights.SemiBold);
+                heading.Margin = new Thickness(0, 0, 0, 4);
+                Panel.Children.Add(heading);
+                var first = CreateQuotaRow("", out firstLabel, out firstReset, out firstValue, out firstBar);
+                var week = CreateQuotaRow("", out weekLabel, out weekReset, out weekValue, out weekBar);
+                firstBar.Margin = weekBar.Margin = new Thickness(0, 3, 0, 0);
+                week.Margin = new Thickness(0, 5, 0, 0);
+                Panel.Children.Add(first);
+                Panel.Children.Add(week);
+            }
+
+            internal void Update(UsageMetrics metrics)
+            {
+                firstLabel.Text = L10n.Instance["quota.5h"];
+                weekLabel.Text = L10n.Instance["quota.weekly"];
+                ApplyQuota(metrics != null && metrics.HasFiveHour, metrics == null ? 0 : metrics.FiveHourUsedPercent,
+                    metrics == null ? DateTime.MinValue : metrics.FiveHourResetUtc, firstValue, firstReset, firstBar);
+                ApplyQuota(metrics != null && metrics.HasWeekly, metrics == null ? 0 : metrics.WeeklyUsedPercent,
+                    metrics == null ? DateTime.MinValue : metrics.WeeklyResetUtc, weekValue, weekReset, weekBar);
+            }
         }
 
         /// <summary>

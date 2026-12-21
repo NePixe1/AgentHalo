@@ -18,6 +18,15 @@ namespace CodexHalo
             Check(DetailsWindow.ResolveAgentSwitchThumbOffsetForTest(HaloSettings.SupportedAgents(),
                 AgentKind.Antigravity) == 182, "eighth slot fits the header");
             CheckQuota();
+            var legacy = AntigravityUsageMonitor.SelectEndpoint(24674, 24675, port => true);
+            Check(legacy.Scheme == "https" && legacy.IsLoopback && legacy.Port == 24674, "prefer the advertised HTTPS port");
+            var httpOnly = AntigravityUsageMonitor.SelectEndpoint(0, 24675, port => port == 24675);
+            Check(httpOnly.Scheme == "http" && httpOnly.IsLoopback && httpOnly.Port == 24675,
+                "accept the live Antigravity HTTP-only daemon");
+            Check(AntigravityUsageMonitor.SelectEndpoint(0, 24675, port => false) == null &&
+                AntigravityUsageMonitor.SelectEndpoint(24674, 24675, port => port == 24675) == null &&
+                AntigravityUsageMonitor.SelectEndpoint(0, 65536, port => true) == null,
+                "reject unowned or invalid ports and do not downgrade an HTTPS daemon");
 
             var json = new JavaScriptSerializer();
             string id = Guid.NewGuid().ToString();
@@ -121,21 +130,29 @@ namespace CodexHalo
         private static void CheckQuota()
         {
             var both = AntigravityUsageMonitor.Parse(
-                "{\"response\":{\"groups\":[{\"buckets\":[{\"bucketId\":\"3p-5h\",\"remainingFraction\":0.99}," +
+                "{\"response\":{\"groups\":[{\"buckets\":[{\"bucketId\":\"3p-5h\",\"remainingFraction\":1}," +
+                "{\"bucketId\":\"3p-weekly\",\"remainingFraction\":0.88,\"resetTime\":\"2026-12-15T04:00:00Z\"}," +
+                "{\"bucketId\":\"unknown\",\"remainingFraction\":0.2}," +
                 "{\"bucketId\":\"gemini-weekly\",\"remainingFraction\":0.9,\"resetTime\":\"2026-12-15T08:25:38Z\"}," +
                 "{\"bucketId\":\"gemini-5h\",\"remainingFraction\":0.72,\"resetTime\":\"2026-12-09T11:09:16.100Z\"}]}]}}");
-            Check(both != null && both.HasFiveHour && both.HasWeekly &&
-                Math.Abs(both.FiveHourUsedPercent - 28) < 0.01 && Math.Abs(both.WeeklyUsedPercent - 10) < 0.01,
+            Check(both != null && both.Gemini.HasFiveHour && both.Gemini.HasWeekly &&
+                Math.Abs(both.Gemini.FiveHourUsedPercent - 28) < 0.01 && Math.Abs(both.Gemini.WeeklyUsedPercent - 10) < 0.01,
                 "Gemini quota buckets map by ID rather than array position");
-            Check(both.FiveHourResetUtc == new DateTime(2026, 12, 9, 11, 9, 16, 100, DateTimeKind.Utc) &&
-                both.WeeklyResetUtc == new DateTime(2026, 12, 15, 8, 25, 38, DateTimeKind.Utc),
-                "reset times retain their UTC instants");
+            Check(both.ClaudeGpt.HasFiveHour && both.ClaudeGpt.HasWeekly &&
+                both.ClaudeGpt.FiveHourUsedPercent == 0 && Math.Abs(both.ClaudeGpt.WeeklyUsedPercent - 12) < 0.01,
+                "Claude and GPT share a separate pair, including full quota");
+            Check(both.Gemini.FiveHourResetUtc == new DateTime(2026, 12, 9, 11, 9, 16, 100, DateTimeKind.Utc) &&
+                both.Gemini.WeeklyResetUtc == new DateTime(2026, 12, 15, 8, 25, 38, DateTimeKind.Utc) &&
+                both.ClaudeGpt.FiveHourResetUtc == DateTime.MinValue &&
+                both.ClaudeGpt.WeeklyResetUtc == new DateTime(2026, 12, 15, 4, 0, 0, DateTimeKind.Utc),
+                "reset times are separate and absent ones are not inferred");
             var weekly = AntigravityUsageMonitor.Parse(
                 "{\"groups\":[{\"buckets\":[{\"bucketId\":\"gemini-weekly\",\"remainingFraction\":0}," +
                 "{\"bucketId\":\"gemini-5h\",\"remainingFraction\":null},{\"bucketId\":\"3p-5h\",\"remainingFraction\":1}]}]}");
-            Check(weekly != null && !weekly.HasFiveHour && weekly.HasWeekly && weekly.WeeklyUsedPercent == 100,
+            Check(weekly != null && !weekly.Gemini.HasFiveHour && weekly.Gemini.HasWeekly &&
+                weekly.Gemini.WeeklyUsedPercent == 100 && weekly.ClaudeGpt.HasFiveHour && !weekly.ClaudeGpt.HasWeekly,
                 "missing five-hour quota and exhausted weekly quota remain distinct");
-            Check(AntigravityUsageMonitor.Parse("{\"groups\":[]}").HasWeekly == false &&
+            Check(AntigravityUsageMonitor.Parse("{\"groups\":[]}").Gemini.HasWeekly == false &&
                 AntigravityUsageMonitor.Parse("{\"error\":\"unavailable\"}") == null,
                 "empty summaries carry no quota and errors are not parsed as usage");
         }

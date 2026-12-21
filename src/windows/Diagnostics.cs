@@ -4472,11 +4472,18 @@ public static class Diagnostics
             else if (previewAgent == AgentKind.Antigravity)
             {
                 piPanel.SetEnabledAgents(HaloSettings.SupportedAgents());
-                piPanel.SetPreviewMetrics(new UsageMetrics
+                piPanel.SetPreviewAntigravityQuotas(new AntigravityQuotaSnapshot
                 {
-                    ContextInputTokens = -1, HasFiveHour = true, FiveHourUsedPercent = 28,
-                    FiveHourResetUtc = now.AddHours(3), HasWeekly = true, WeeklyUsedPercent = 10,
-                    WeeklyResetUtc = now.AddDays(6)
+                    Gemini = new UsageMetrics
+                    {
+                        HasFiveHour = true, FiveHourUsedPercent = 28, FiveHourResetUtc = now.AddHours(3),
+                        HasWeekly = true, WeeklyUsedPercent = 10, WeeklyResetUtc = now.AddDays(6)
+                    },
+                    ClaudeGpt = new UsageMetrics
+                    {
+                        HasFiveHour = true, FiveHourUsedPercent = 0,
+                        HasWeekly = true, WeeklyUsedPercent = 12, WeeklyResetUtc = now.AddDays(5)
+                    }
                 });
             }
             piPanel.UpdateContent(piAggregate, piSessions);
@@ -4490,11 +4497,13 @@ public static class Diagnostics
             piStage.Children.Add(piContent);
             piStage.Measure(new System.Windows.Size(380, 1000));
             double piHeight = Math.Ceiling(piStage.DesiredSize.Height);
-            if (Math.Abs(height - piHeight) > 0.001)
+            if (previewAgent == AgentKind.Antigravity
+                ? piHeight <= height || piHeight > height + 110
+                : Math.Abs(height - piHeight) > 0.001)
             {
                 throw new InvalidOperationException(
                     "Panel preview height mismatch: Codex=" +
-                    height.ToString(CultureInfo.InvariantCulture) + ", Pi=" +
+                    height.ToString(CultureInfo.InvariantCulture) + ", " + previewAgent + "=" +
                     piHeight.ToString(CultureInfo.InvariantCulture));
             }
             piStage.Height = piHeight;

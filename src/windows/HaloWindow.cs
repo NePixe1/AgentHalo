@@ -119,6 +119,10 @@ public sealed class HaloWindow : Window
             Content = hitSurface;
             details = new DetailsWindow();
             details.SetEnabledAgents(settings.GetEnabledAgents());
+            details.SizeChanged += delegate(object sender, SizeChangedEventArgs e)
+            {
+                if (e.HeightChanged && details.IsVisible) PositionDetails();
+            };
             details.AgentSelected += delegate(AgentKind agent)
             {
                 Dispatcher.BeginInvoke(new Action(delegate { SetFocusedAgent(agent); }));
