@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-labelledby="brand">
+<title id="brand">Agent Halo</title>
+<defs>
+ <linearGradient id="arc" gradientUnits="userSpaceOnUse" x1="19" y1="38" x2="107" y2="98">
+  <stop stop-color="#18BDFA"/><stop offset=".46" stop-color="#2077FC"/><stop offset=".82" stop-color="#4D4EF4"/><stop offset="1" stop-color="#7240ED"/>
+ </linearGradient>
+ <linearGradient id="tip" gradientUnits="userSpaceOnUse" x1="69" y1="12" x2="111" y2="49">
+  <stop stop-color="#30CBFF"/><stop offset=".48" stop-color="#2294FF"/><stop offset="1" stop-color="#5360FF"/>
+ </linearGradient>
+</defs>
+<g stroke-linecap="round" stroke-width="18">
+ <path d="M 111.35,71.90 A 48,48 0 1 1 48.37,18.62" stroke="url(#arc)"/>
+ <path d="M 75.61,17.43 A 48,48 0 0 1 108.94,47.14" stroke="url(#tip)"/>
+</g>
+</svg>

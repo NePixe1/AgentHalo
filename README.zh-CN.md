@@ -1,50 +1,37 @@
 <a id="readme-top"></a>
 
-<div align="center">
-  <img src="assets/agent-halo-readme-mark.png" alt="Agent Halo" width="112"/>
-</div>
+<p align="center">
+  <img src="assets/halo/hero-zh.jpg" alt="Agent Halo — 八个 Agent，一盏灯。灵感来自《底特律：变人》。" width="100%">
+</p>
 
-<h1 align="center">Agent Halo</h1>
+<p align="center">
+  <strong><a href="https://github.com/NePixe1/AgentHalo/releases/latest">下载 Agent Halo</a></strong>　·　<a href="#安装">安装指南</a>　·　<a href="#支持的-agent">支持的 Agent</a>　·　<a href="README.md">English</a>
+</p>
 
-<div align="center">
-  <p>无需切换窗口，随时知道编码 Agent 正在思考、执行、完成、受阻，还是等待你。</p>
-  <p>
-    <a href="https://github.com/NePixe1/AgentHalo/releases/latest">
-      <img src="https://img.shields.io/github/downloads/NePixe1/AgentHalo/latest/total?style=flat&label=%E6%9C%80%E6%96%B0%E4%B8%8B%E8%BD%BD%20%40latest&labelColor=444&logo=github&logoColor=white&cacheSeconds=600" alt="最新下载">
-    </a>
-    <a href="https://github.com/NePixe1/AgentHalo/releases">
-      <img src="https://img.shields.io/github/downloads/NePixe1/AgentHalo/total?label=%E6%80%BB%E4%B8%8B%E8%BD%BD%E9%87%8F" alt="总下载量">
-    </a>
-    <img src="https://img.shields.io/badge/macOS-13%2B-000000?style=flat&logo=apple&logoColor=white" alt="macOS 13+"/>
-    <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat&logo=windows&logoColor=white" alt="Windows 10 / 11"/>
-    <img src="https://img.shields.io/badge/local--first-0F172A?style=flat" alt="本地优先"/>
-    <img src="https://img.shields.io/badge/license-MIT-14B8A6?style=flat" alt="MIT 许可证"/>
-  </p>
-  <p><a href="README.md">English</a> | 简体中文</p>
-</div>
+<p align="center">灵感来自《底特律：变人》里仿生人太阳穴上的那圈光。现在，它亮在你的桌面上。</p>
 
-<div align="center">
-  <img src="assets/agent-halo-readme-banner-hd.png" alt="Agent Halo 截图" width="760"/>
-</div>
+<p align="center">
+  <img src="assets/halo/desktop-zh.svg" alt="黄灯思考，蓝灯执行，紫色双闪待确认，红色双闪中断，绿色双闪完成，常绿待命，暗白离线。" width="100%">
+</p>
 
----
+## 谁在等你，一眼就知道
 
-## 功能亮点
+Codex 在改代码，Claude Code 在跑测试。Claude Code 请求授权时，光环[自动切到它](https://github.com/NePixe1/AgentHalo/pull/36)，**紫色连闪两下**。你正在写的文档仍留在前台。
 
-- **一眼看懂状态。** 一枚常驻光环区分规划思考、工具执行、任务完成、等待输入与阻断故障。任务完成后会持续呼吸，直到你确认它。
-- **多个 Agent，一个焦点。** 可在右键菜单勾选需要显示的 Agent，光环与详情面板只跟随当前对象；Windows 只主动轮询当前 Agent，减少后台占用。
-- **需要时再看详情。** 悬停可查看官方额度、上下文或会话信息。自定义 Codex / API Key 会话显示项目、模型与本轮输入/输出 Token，但不暴露 API Key、Base URL 或中转工具名称，也不伪造官方额度。
-- **真正的原生桌面体验。** Windows 与 macOS 应用无需浏览器或云端面板；支持置顶、拖动吸附、缩放、暂停、开机启动以及显示器变化后的位置恢复。
-- **从设计上保持本地。** 生命周期与会话内容留在本机。官方额度刷新复用已有登录；Agent Halo 不需要、也不会读取 OpenAI API Key。
+- **悬停查看**当前 Agent、会话、上下文或剩余额度。
+- **双击光环**，把对应的应用或终端带到前台。
+- **任务完成**，绿灯闪两下，随后缓慢呼吸，直到你确认。
 
-## 平台支持
+## 支持的 Agent
 
 | 平台 | 支持的 Agent | 系统要求 |
 | --- | --- | --- |
 | Windows | Codex、Claude Code、Grok Build、Pi | Windows 10 或 11；.NET Framework 4.8（通常已自带） |
 | macOS | Codex、Claude Code、Grok Build、Pi、Antigravity（`agy`，默认关闭） | macOS 13 及以上 |
 
-使用前请至少安装并登录一种受支持的 Agent。
+两端也支持 OpenCode 和 WorkBuddy。右键光环，打开「监控的 Agent」即可启用。
+
+[Windows 八款 Agent 支持与确认自动切换](https://github.com/NePixe1/AgentHalo/pull/36)还接入了 DeepSeek Harness 和 Antigravity 桌面版。
 
 ## 安装
 
@@ -69,8 +56,8 @@
 ## 快速使用
 
 - **拖动**光环调整位置，靠近屏幕边缘会轻微吸附。
-- **悬停**查看状态与额度 / 会话详情；可切换 **Codex / CC / Grok / Pi**。
-- **双击**光环会把当前聚焦 Agent 对应会话的宿主带到前台（Codex 桌面应用，或托管 Claude / Grok / Pi / Antigravity 的终端 / 桌面应用）。找不到宿主时无操作。
+- **悬停**查看状态与详情，点击顶部图标切换已经启用的 Agent。
+- **双击**光环回到当前 Agent 所在的应用或终端。找不到窗口时保持原状。
 - **右键**勾选“监控的 Agent”、切换当前显示，并打开状态预览、临时暂停、开机启动、置顶、光环大小（`75% / 100% / 125%`）、**脱离卡死**与退出。至少保留一个 Agent；暂停会在下次启动时自动取消。
 - 显示器变化后，离屏光环会回到主屏。macOS 还会在原显示器重新连接后恢复记忆位置。
 
@@ -78,11 +65,11 @@
 
 | 颜色 | 含义 |
 | --- | --- |
-| 黄色（呼吸） | 思考 / 规划 |
-| 蓝色（呼吸） | 正在执行命令、搜索、编辑或调用工具 |
+| 黄色（慢呼吸） | 思考 / 规划 |
+| 蓝色（快呼吸） | 正在执行命令、搜索、编辑或调用工具 |
 | 绿色双闪 → 缓慢呼吸 | 任务已完成，正在等待你确认 |
-| 紫色双脉冲 | 等待授权、确认或输入 |
-| 红色 | 故障或中断导致任务无法继续 |
+| 紫色双闪 | 等待授权、确认或输入 |
+| 红色快速双闪 | 故障或中断导致任务无法继续 |
 | 稳定绿色 | 当前聚焦的 Agent 正在运行，但没有活动任务 |
 | 暗白色 | 暂无可见的被监听活动 |
 
@@ -173,3 +160,11 @@ pkill -x AgentHaloMac
 ## 许可证
 
 本项目采用 [MIT License](LICENSE) 开源。
+
+<p align="center">
+  <a href="https://github.com/NePixe1/AgentHalo/releases">
+  <img src="https://img.shields.io/github/downloads/NePixe1/AgentHalo/latest/total?style=flat&label=%E6%9C%80%E6%96%B0%E4%B8%8B%E8%BD%BD%20%40latest&labelColor=444&logo=github&logoColor=white&cacheSeconds=600" alt="最新下载">
+  <img src="https://img.shields.io/github/downloads/NePixe1/AgentHalo/total?label=%E6%80%BB%E4%B8%8B%E8%BD%BD%E9%87%8F" alt="总下载量">
+  </a>
+  <img src="https://img.shields.io/badge/license-MIT-14B8A6?style=flat" alt="MIT 许可证"/>
+</p>

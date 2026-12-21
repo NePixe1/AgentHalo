@@ -1,50 +1,35 @@
 <a id="readme-top"></a>
 
-<div align="center">
-  <img src="assets/agent-halo-readme-mark.png" alt="Agent Halo" width="112"/>
-</div>
+<p align="center">
+  <img src="assets/halo/hero-en.jpg" alt="Agent Halo — Eight agents. One light. A desktop status light for coding agents." width="100%">
+</p>
 
-<h1 align="center">Agent Halo</h1>
+<p align="center">
+  <strong><a href="https://github.com/NePixe1/AgentHalo/releases/latest">Download Agent Halo</a></strong>　·　<a href="#install">Install</a>　·　<a href="#supported-agents">Supported agents</a>　·　<a href="README.zh-CN.md">简体中文</a>
+</p>
 
-<div align="center">
-  <p>Know when your coding agent is thinking, working, done, blocked, or waiting for you—without switching windows.</p>
-  <p>
-    <a href="https://github.com/NePixe1/AgentHalo/releases/latest">
-      <img src="https://img.shields.io/github/downloads/NePixe1/AgentHalo/latest/total?style=flat&label=Downloads%20%40latest&labelColor=444&logo=github&logoColor=white&cacheSeconds=600" alt="Latest downloads">
-    </a>
-    <a href="https://github.com/NePixe1/AgentHalo/releases">
-      <img src="https://img.shields.io/github/downloads/NePixe1/AgentHalo/total?label=Total%20Downloads" alt="Total downloads">
-    </a>
-    <img src="https://img.shields.io/badge/macOS-13%2B-000000?style=flat&logo=apple&logoColor=white" alt="macOS 13+"/>
-    <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat&logo=windows&logoColor=white" alt="Windows 10 / 11"/>
-    <img src="https://img.shields.io/badge/local--first-0F172A?style=flat" alt="Local First"/>
-    <img src="https://img.shields.io/badge/license-MIT-14B8A6?style=flat" alt="MIT License"/>
-  </p>
-  <p>English | <a href="README.zh-CN.md">Simplified Chinese</a></p>
-</div>
+<p align="center">Inspired by the light on an android’s temple in <em>Detroit: Become Human</em>. Now on your desktop.</p>
 
-<div align="center">
-  <img src="assets/agent-halo-readme-banner-hd.png" alt="Agent Halo screenshot" width="760"/>
-</div>
+<p align="center">
+  <img src="assets/halo/desktop-en.svg" alt="Seven status lights for thinking, working, approval, interruption, completion, standby and offline." width="100%">
+</p>
 
----
+## See who needs you
 
-## Features
+Codex edits files while Claude Code runs tests. When Claude Code asks for permission, the halo [switches to it](https://github.com/NePixe1/AgentHalo/pull/36) and **pulses purple twice**. Your editor stays in focus.
 
-- **Status at a glance.** One ambient ring distinguishes planning, tool execution, completion, requests for input, and blocking failures. A completed task keeps breathing until it is acknowledged.
-- **Multiple agents, one focused signal.** Choose which agents appear from the tray menu; the current agent controls the ring and details. Windows actively polls only the current agent to reduce background overhead.
-- **Useful detail on demand.** Hover to see official usage limits, context, or session details. Custom Codex / API-key sessions show project, model, and current-turn input/output tokens without exposing API keys, base URLs, or relay names—and without inventing official quota data.
-- **A native desktop companion.** The always-on-top Windows and macOS apps need no browser or cloud dashboard. Drag and edge-snap the halo, resize it, pause monitoring, control startup, and recover it after a display change.
-- **Local by design.** Lifecycle and session content stay on your machine. Official usage refreshes reuse an existing provider sign-in; Agent Halo does not require or read an OpenAI API key.
+- **Hover** to see the active agent, session, context, or remaining usage.
+- **Double-click** to bring its app or terminal to the front.
+- **When work finishes**, the halo flashes green twice, then breathes until you acknowledge it.
 
-## Platform support
+## Supported agents
 
 | Platform | Supported agents | Requirement |
 | --- | --- | --- |
 | Windows | Codex, Claude Code, Grok Build, Pi; OpenCode and WorkBuddy (default off) | Windows 10 or 11; .NET Framework 4.8 (usually preinstalled) |
 | macOS | Codex, Claude Code, Grok Build, Pi; Antigravity (`agy`), OpenCode, and WorkBuddy (default off) | macOS 13 or later |
 
-Install and sign in to at least one supported agent before using Agent Halo.
+Right-click the halo and choose **Monitored Agents** to select your tools. The [Windows integration for eight agents](https://github.com/NePixe1/AgentHalo/pull/36) adds DeepSeek Harness, Antigravity desktop and automatic switching on approval requests.
 
 ## Install
 
@@ -69,8 +54,8 @@ Official accounts do not need an OpenAI API key. When available, usage refresh r
 ## Quick usage
 
 - **Drag** the halo to move it; it snaps lightly to screen edges.
-- **Hover** for status and usage / session details; switch **Codex / CC / Grok / Pi**, and any enabled OpenCode, WorkBuddy, or Antigravity, from the agent toggle.
-- **Double-click** the halo to bring the focused agent's session host forward (Codex app, WorkBuddy, or the terminal / desktop app hosting Claude, Grok, Pi, OpenCode, or Antigravity). Nothing happens if that host cannot be found.
+- **Hover** for status and usage or session details. Click an icon at the top of the panel to switch between enabled agents.
+- **Double-click** the halo to bring the focused agent’s app or terminal forward. If no host window is available, focus stays where it is.
 - **Right-click** to choose **Monitored Agents** and the **Current Agent**, or access state previews, temporary pause, startup, always-on-top behavior, halo size (`75% / 100% / 125%`), **Reset Position**, and quit. At least one agent remains enabled; pause clears on the next launch.
 - After a display change, an off-screen halo recovers to the primary display. On macOS, it can also return to its remembered display when that display reconnects.
 
@@ -78,11 +63,11 @@ Official accounts do not need an OpenAI API key. When available, usage refresh r
 
 | Color | Meaning |
 | --- | --- |
-| Amber (breathing) | Thinking / planning |
-| Blue (breathing) | Running a command, search, edit, or tool |
+| Amber (slow breathing) | Thinking / planning |
+| Blue (fast breathing) | Running a command, search, edit, or tool |
 | Green double flash → soft breath | Task finished and is waiting to be acknowledged |
 | Purple double pulse | Waiting for approval, confirmation, or input |
-| Red | A failure or interruption that blocked the task |
+| Red double flash | A failure or interruption that blocked the task |
 | Stable green | The focused agent is running with no active task |
 | Dim white | No monitored activity |
 
@@ -173,3 +158,11 @@ Architecture, shared-contract changes, diagnostics, and contributor checks are d
 ## License
 
 This project is licensed under the [MIT License](LICENSE).
+
+<p align="center">
+  <a href="https://github.com/NePixe1/AgentHalo/releases">
+  <img src="https://img.shields.io/github/downloads/NePixe1/AgentHalo/latest/total?style=flat&label=Downloads%20%40latest&labelColor=444&logo=github&logoColor=white&cacheSeconds=600" alt="Latest downloads">
+  <img src="https://img.shields.io/github/downloads/NePixe1/AgentHalo/total?label=Total%20Downloads" alt="Total downloads">
+  </a>
+  <img src="https://img.shields.io/badge/license-MIT-14B8A6?style=flat" alt="MIT License"/>
+</p>
