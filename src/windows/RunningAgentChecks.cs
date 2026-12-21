@@ -38,7 +38,7 @@ namespace CodexHalo
             Check(OpenCodeMonitor.Parse(snapshot, now)[0].State == HaloState.Attention, "real permission has no form timeout");
             row["event"] = "form.created";
             row["updatedAt"] = now.AddSeconds(-10).ToString("o");
-            Check(OpenCodeMonitor.Parse(snapshot, now)[0].State == HaloState.Attention, "new form is visible immediately");
+            Check(OpenCodeMonitor.Parse(snapshot, now)[0].State == HaloState.Idle, "a create event alone is not a verified wait");
         }
 
         private static void Check(bool condition, string label)

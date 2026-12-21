@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -45,6 +46,8 @@ namespace CodexHalo
     internal sealed class OpenCodeMonitor
     {
         private readonly string root;
+        private readonly string sessionDatabase;
+        private static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         private readonly JavaScriptSerializer json = new JavaScriptSerializer();
         private readonly DateTime launched = DateTime.UtcNow;
         private DateTime nextPoll;
@@ -64,7 +67,11 @@ namespace CodexHalo
         internal bool Present { get; private set; }
         internal OpenCodeMonitor(string home = null)
         {
-            root = Path.Combine(home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".agent-halo", "cache", "opencode");
+            home = home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            root = Path.Combine(home, ".agent-halo", "cache", "opencode");
+            string dataHome = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+            sessionDatabase = Path.Combine(String.IsNullOrWhiteSpace(dataHome) ? Path.Combine(home, ".local", "share") : dataHome,
+                "opencode", "opencode.db");
         }
         internal void Refresh()
         {
@@ -106,6 +113,7 @@ namespace CodexHalo
                 }
             }
             var next = new List<SessionSnapshot>();
+            using (var db = new CodexSQLiteLogStore(sessionDatabase))
             if (Directory.Exists(root)) foreach (string file in Directory.EnumerateFiles(root, "*.json")
                 .OrderByDescending(File.GetLastWriteTimeUtc).Take(128))
             {
@@ -121,7 +129,8 @@ namespace CodexHalo
                         Math.Abs((processStart - Date(data, "startedAt")).TotalSeconds) > 5) continue;
                     if (Math.Abs((now - Date(data, "timestamp")).TotalSeconds) > 15) continue;
                     result.Present = true;
-                    foreach (SessionSnapshot s in Parse(data, now))
+                    foreach (SessionSnapshot s in Parse(data, now,
+                        (id, toolId, since, form) => ReadWaitEvidence(db, id, toolId, since, form)))
                     {
                         // A saved completion before this launch is standby, not a new alert.
                         if (s.State == HaloState.Done && (s.CompletedUtc < launched ||
@@ -187,7 +196,8 @@ namespace CodexHalo
             result.Presence = standby ? AgentPresenceState.Standby : AgentPresenceState.Active;
             return result;
         }
-        internal static List<SessionSnapshot> Parse(Dictionary<string, object> data, DateTime? now = null)
+        internal static List<SessionSnapshot> Parse(Dictionary<string, object> data, DateTime? now = null,
+            Func<string, string, DateTime, bool, WaitEvidence> readWait = null)
         {
             var result = new List<SessionSnapshot>();
             object raw;
@@ -204,8 +214,7 @@ namespace CodexHalo
                 string state = Text(d, "state");
                 string evidence = Text(d, "event");
                 DateTime updated = Date(d, "updatedAt");
-                if (state == "attention" && IsUnverifiedForm(d, evidence, updated, now ?? DateTime.UtcNow))
-                    state = "idle";
+                if (state == "attention") state = ResolveAttention(d, evidence, updated, now ?? DateTime.UtcNow, readWait);
                 bool child = Text(d, "parentID") != "";
                 // Child completion never completes the root. Child attention must remain visible.
                 if (child && state != "attention") continue;
@@ -232,13 +241,62 @@ namespace CodexHalo
             }
             return result;
         }
-        private static bool IsUnverifiedForm(Dictionary<string, object> row, string evidence, DateTime updated, DateTime now)
+        internal sealed class WaitEvidence
         {
-            // Old producers refresh the file heartbeat even when an unresolved form
-            // event is stuck. Only the form event or a pending-list check can extend it.
+            internal bool Running;
+            internal bool EndedSinceRequest;
+            internal string ToolState;
+        }
+
+        internal static WaitEvidence ReadWaitEvidence(CodexSQLiteLogStore db, string id, string toolId, DateTime since, bool form)
+        {
+            if (String.IsNullOrEmpty(id) || id.Length > 160 || since < UnixEpoch) return null;
+            long sinceMs = (long)(since - UnixEpoch).TotalMilliseconds;
+            string stateQuery = "''";
+            if (form)
+            {
+                // Older plugin snapshots omit the call ID. Only a question tool
+                // that just started in the same session can corroborate them.
+                bool matchId = !String.IsNullOrEmpty(toolId) && toolId.Length <= 160;
+                string toolMatch = matchId
+                    ? "(p.call_id=" + SqlText(toolId) + " OR json_extract(p.data,'$.id')=" + SqlText(toolId) + ")"
+                    : "json_extract(p.data,'$.name')='question'";
+                stateQuery = "(SELECT json_extract(p.data,'$.state.status') FROM session_part p" +
+                    " WHERE p.session_id=s.id AND p.type='tool' AND " + toolMatch +
+                    " AND p.time_created BETWEEN " + (sinceMs - (matchId ? 300000 : 5000)).ToString(CultureInfo.InvariantCulture) +
+                    " AND " + (sinceMs + 750).ToString(CultureInfo.InvariantCulture) + " ORDER BY p.time_created DESC LIMIT 1)";
+            }
+            var result = db.QueryRows("SELECT s.id,s.time_suspended,s.time_idle," + stateQuery +
+                " FROM session_v2 s WHERE s.id=" + SqlText(id) + " LIMIT 1", 4).FirstOrDefault();
+            if (result == null) return null;
+            long busy, idle;
+            Int64.TryParse(result[1], out busy);
+            Int64.TryParse(result[2], out idle);
+            return new WaitEvidence { Running = busy > idle, EndedSinceRequest = idle >= sinceMs, ToolState = result[3] };
+        }
+
+        private static string SqlText(string value) { return "'" + value.Replace("'", "''") + "'"; }
+
+        private static string ResolveAttention(Dictionary<string, object> row, string evidence, DateTime updated, DateTime now,
+            Func<string, string, DateTime, bool, WaitEvidence> readWait)
+        {
             string kind = Text(row, "waitKind");
-            bool formOnly = kind == "form" || (kind == "" && evidence == "form.created");
-            return formOnly && updated < now.AddMinutes(-2) && Date(row, "formVerifiedAt") < now.AddSeconds(-15);
+            bool form = kind == "form" || (kind == "" && evidence == "form.created");
+            DateTime since = Date(row, "waitSince");
+            if (since == DateTime.MinValue) since = updated;
+            WaitEvidence live = readWait == null ? null : readWait(Text(row, "id"), Text(row, "waitToolId"), since, form);
+            string fallback = Text(row, "fallbackState");
+            if (fallback != "working" && fallback != "thinking" && fallback != "idle")
+                fallback = live != null && live.Running ? "working" : "idle";
+            if (live != null && live.EndedSinceRequest) return live.Running ? fallback : "idle";
+            // Avoid flashing purple for requests the desktop auto-approves.
+            if (since > now.AddMilliseconds(-1250)) return fallback;
+            if (!form) return "attention";
+            if (live != null && (live.ToolState == "completed" || live.ToolState == "error" || live.ToolState == "failed"))
+                return fallback;
+            if (Date(row, "formVerifiedAt") >= now.AddSeconds(-15) ||
+                (live != null && live.Running && live.ToolState == "running")) return "attention";
+            return fallback;
         }
         private static string Text(Dictionary<string, object> d, string key) { object v; return d.TryGetValue(key, out v) && v != null ? Convert.ToString(v) : ""; }
         private static long Num(Dictionary<string, object> d, string key) { long v; return Int64.TryParse(Text(d, key), out v) ? Math.Max(0, v) : 0; }
