@@ -1,14 +1,14 @@
 <a id="readme-top"></a>
 
 <p align="center">
-  <img src="assets/halo/hero-en.jpg" alt="Agent Halo — Eight agents. One light. A desktop status light for coding agents." width="100%">
+  <img src="assets/halo/hero-en.jpg" alt="Agent Halo — Eight agents. One light. Connor in profile with a blue status light on his right temple." width="100%">
 </p>
 
 <p align="center">
   <strong><a href="https://github.com/NePixe1/AgentHalo/releases/latest">Download Agent Halo</a></strong>　·　<a href="#install">Install</a>　·　<a href="#supported-agents">Supported agents</a>　·　<a href="README.zh-CN.md">简体中文</a>
 </p>
 
-<p align="center">Inspired by the light on an android’s temple in <em>Detroit: Become Human</em>. Now on your desktop.</p>
+<p align="center">Inspired by the light on Connor’s temple in <em>Detroit: Become Human</em>. Now on your desktop.</p>
 
 <p align="center">
   <img src="assets/halo/desktop-en.svg" alt="Seven status lights for thinking, working, approval, interruption, completion, standby and offline." width="100%">

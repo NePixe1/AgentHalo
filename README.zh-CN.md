@@ -1,14 +1,14 @@
 <a id="readme-top"></a>
 
 <p align="center">
-  <img src="assets/halo/hero-zh.jpg" alt="Agent Halo — 八个 Agent，一盏灯。灵感来自《底特律：变人》。" width="100%">
+  <img src="assets/halo/hero-zh.jpg" alt="Agent Halo — 八个 Agent，一盏灯。康纳右侧太阳穴上的蓝色状态灯。" width="100%">
 </p>
 
 <p align="center">
   <strong><a href="https://github.com/NePixe1/AgentHalo/releases/latest">下载 Agent Halo</a></strong>　·　<a href="#安装">安装指南</a>　·　<a href="#支持的-agent">支持的 Agent</a>　·　<a href="README.md">English</a>
 </p>
 
-<p align="center">灵感来自《底特律：变人》里仿生人太阳穴上的那圈光。现在，它亮在你的桌面上。</p>
+<p align="center">灵感来自《底特律：变人》里康纳太阳穴上的那圈光。现在，它亮在你的桌面上。</p>
 
 <p align="center">
   <img src="assets/halo/desktop-zh.svg" alt="黄灯思考，蓝灯执行，紫色双闪待确认，红色双闪中断，绿色双闪完成，常绿待命，暗白离线。" width="100%">
