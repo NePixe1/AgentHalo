@@ -130,7 +130,7 @@ namespace CodexHalo
                     if (Math.Abs((now - Date(data, "timestamp")).TotalSeconds) > 15) continue;
                     result.Present = true;
                     foreach (SessionSnapshot s in Parse(data, now,
-                        (id, toolId, since, form) => ReadWaitEvidence(db, id, toolId, since, form)))
+                        (row, since, form) => ReadWaitEvidence(db, row, since, form)))
                     {
                         // A saved completion before this launch is standby, not a new alert.
                         if (s.State == HaloState.Done && (s.CompletedUtc < launched ||
@@ -197,7 +197,7 @@ namespace CodexHalo
             return result;
         }
         internal static List<SessionSnapshot> Parse(Dictionary<string, object> data, DateTime? now = null,
-            Func<string, string, DateTime, bool, WaitEvidence> readWait = null)
+            Func<Dictionary<string, object>, DateTime, bool, WaitEvidence> readWait = null)
         {
             var result = new List<SessionSnapshot>();
             object raw;
@@ -248,23 +248,28 @@ namespace CodexHalo
             internal string ToolState;
         }
 
-        internal static WaitEvidence ReadWaitEvidence(CodexSQLiteLogStore db, string id, string toolId, DateTime since, bool form)
+        internal static WaitEvidence ReadWaitEvidence(CodexSQLiteLogStore db, Dictionary<string, object> row, DateTime since, bool form)
         {
+            string id = Text(row, "id"), toolId = Text(row, "waitToolId"), messageId = Text(row, "waitMessageId");
             if (String.IsNullOrEmpty(id) || id.Length > 160 || since < UnixEpoch) return null;
             long sinceMs = (long)(since - UnixEpoch).TotalMilliseconds;
             string stateQuery = "''";
-            if (form)
+            // An explicitly unbound call must be reconciled by the form list.
+            bool unbound = row.ContainsKey("waitMessageId") && (toolId.Length == 0 || messageId.Length == 0);
+            if (form && !unbound && messageId.Length <= 160 && toolId.Length <= 160)
             {
                 // Older plugin snapshots omit the call ID. Only a question tool
                 // that just started in the same session can corroborate them.
-                bool matchId = !String.IsNullOrEmpty(toolId) && toolId.Length <= 160;
+                bool matchId = !String.IsNullOrEmpty(toolId);
                 string toolMatch = matchId
                     ? "(p.call_id=" + SqlText(toolId) + " OR json_extract(p.data,'$.id')=" + SqlText(toolId) + ")"
                     : "json_extract(p.data,'$.name')='question'";
-                stateQuery = "(SELECT json_extract(p.data,'$.state.status') FROM session_part p" +
+                if (matchId && !String.IsNullOrEmpty(messageId)) toolMatch += " AND p.message_id=" + SqlText(messageId);
+                // Older snapshots may match multiple calls; none is authoritative.
+                stateQuery = "(SELECT CASE WHEN count(*)=1 THEN max(json_extract(p.data,'$.state.status')) END FROM session_part p" +
                     " WHERE p.session_id=s.id AND p.type='tool' AND " + toolMatch +
                     " AND p.time_created BETWEEN " + (sinceMs - (matchId ? 300000 : 5000)).ToString(CultureInfo.InvariantCulture) +
-                    " AND " + (sinceMs + 750).ToString(CultureInfo.InvariantCulture) + " ORDER BY p.time_created DESC LIMIT 1)";
+                    " AND " + (sinceMs + 750).ToString(CultureInfo.InvariantCulture) + ")";
             }
             var result = db.QueryRows("SELECT s.id,s.time_suspended,s.time_idle," + stateQuery +
                 " FROM session_v2 s WHERE s.id=" + SqlText(id) + " LIMIT 1", 4).FirstOrDefault();
@@ -278,13 +283,13 @@ namespace CodexHalo
         private static string SqlText(string value) { return "'" + value.Replace("'", "''") + "'"; }
 
         private static string ResolveAttention(Dictionary<string, object> row, string evidence, DateTime updated, DateTime now,
-            Func<string, string, DateTime, bool, WaitEvidence> readWait)
+            Func<Dictionary<string, object>, DateTime, bool, WaitEvidence> readWait)
         {
             string kind = Text(row, "waitKind");
             bool form = kind == "form" || (kind == "" && evidence == "form.created");
             DateTime since = Date(row, "waitSince");
             if (since == DateTime.MinValue) since = updated;
-            WaitEvidence live = readWait == null ? null : readWait(Text(row, "id"), Text(row, "waitToolId"), since, form);
+            WaitEvidence live = readWait == null ? null : readWait(row, since, form);
             string fallback = Text(row, "fallbackState");
             if (fallback != "working" && fallback != "thinking" && fallback != "idle")
                 fallback = live != null && live.Running ? "working" : "idle";

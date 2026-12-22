@@ -36,9 +36,16 @@ export const AgentHaloStatus = async ({ client, directory, v2 }) => {
     if (s.active || s.waits.size) activeState(s)
     else if (s.state === "attention") s.state = "idle"
   }
-  function addWait(s, key, toolId) {
+  function addWait(s, key, tool) {
+    const toolId = typeof tool?.id === "string" ? tool.id : null
+    let messageId = tool?.assistantMessageID ?? tool?.messageID
+    // Bind once, before parallel completions can make an ambiguous ID look unique.
+    if (toolId && !messageId) {
+      const calls = [...s.tools].filter(call => call.slice(call.indexOf("/") + 1) === toolId)
+      if (calls.length === 1) messageId = calls[0].split("/", 1)[0]
+    }
     if (typeof key === "string" && key && !s.waits.has(key)) s.waits.set(key, {
-      at: new Date().toISOString(), toolId: typeof toolId === "string" ? toolId : null,
+      at: new Date().toISOString(), toolId, messageId: typeof messageId === "string" ? messageId : null,
     })
   }
   let checkingForms = false
@@ -51,15 +58,17 @@ export const AgentHaloStatus = async ({ client, directory, v2 }) => {
         const forms = [...s.waits].filter(([key]) => key.startsWith("form/"))
         if (!forms.length) return
         try {
+          const checkedAt = new Date().toISOString()
           const list = await v2.session.form.list({ sessionID: s.id })
           if (closed || sessions.get(s.id) !== s || !Array.isArray(list)) return
           const pending = new Set(list.map(form => `form/${form.id}`))
           let removed = false
           // Reconcile only waits seen before this read; newer form events win.
           for (const [key, wait] of forms) {
-            if (s.waits.get(key) === wait && !pending.has(key)) removed = s.waits.delete(key) || removed
+            if (s.waits.get(key) !== wait) continue
+            if (pending.has(key)) wait.verifiedAt = checkedAt
+            else { s.waits.delete(key); removed = true }
           }
-          s.formVerifiedAt = new Date().toISOString()
           if (removed) { clearWaitState(s); touch(s, "form.reconciled") }
           schedule()
         } catch {}
@@ -75,7 +84,8 @@ export const AgentHaloStatus = async ({ client, directory, v2 }) => {
         const wait = input?.[1] ?? form
         return {
           ...s, waitKind: input ? "input" : form ? "form" : "",
-          waitSince: wait?.at, waitToolId: wait?.toolId,
+          waitSince: wait?.at, waitToolId: wait?.toolId, waitMessageId: wait?.messageId,
+          formVerifiedAt: form?.verifiedAt ?? null,
           fallbackState: s.active ? tools.size || s.compacting ? "working" : "thinking" : "idle",
         }
       }) }
@@ -191,12 +201,13 @@ export const AgentHaloStatus = async ({ client, directory, v2 }) => {
       case "session.step.ended":
       case "session.step.failed": modelInfo(s, { role: "assistant", tokens: data.tokens }); break
       case "session.tool.called":
-        s.active = true; s.tools.add(`${data.assistantMessageID}/${data.id}`); activeState(s); break
+        s.active = true; s.tools.add(`${data.assistantMessageID ?? ""}/${data.id}`); activeState(s); break
       case "session.tool.success":
       case "session.tool.failed":
-        s.tools.delete(`${data.assistantMessageID}/${data.id}`)
-        if (data.id) for (const [key, wait] of s.waits) {
-          if (key.startsWith("form/") && wait.toolId === data.id) s.waits.delete(key)
+        s.tools.delete(`${data.assistantMessageID ?? ""}/${data.id}`)
+        if (data.id && data.assistantMessageID) for (const [key, wait] of s.waits) {
+          if (key.startsWith("form/") && wait.toolId === data.id && wait.messageId === data.assistantMessageID)
+            s.waits.delete(key)
         }
         clearWaitState(s)
         break
@@ -204,8 +215,7 @@ export const AgentHaloStatus = async ({ client, directory, v2 }) => {
       case "form.created": {
         const request = type === "permission.asked" ? data.id : data.form?.id
         if (!request) return
-        if (type === "form.created") s.formVerifiedAt = null
-        addWait(s, type === "permission.asked" ? `permission/${request}` : `form/${request}`, data.form?.metadata?.tool?.id)
+        addWait(s, type === "permission.asked" ? `permission/${request}` : `form/${request}`, data.form?.metadata?.tool)
         s.state = "attention"; break
       }
       case "permission.replied":

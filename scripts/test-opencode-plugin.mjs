@@ -166,13 +166,14 @@ try {
   const queue = []
   let wake
   let forms = []
+  let listForms = () => forms
   const publishV2 = (type, data = {}) => {
     queue.push({ type, data: { sessionID: 'root', ...data } })
     wake?.()
   }
   disposeV2 = await dualPlugin.setup({
     location: { directory: home },
-    session: { get: async () => ({}), list: async () => ({ data: [] }), form: { list: async () => forms } },
+    session: { get: async () => ({}), list: async () => ({ data: [] }), form: { list: async () => listForms() } },
     model: { list: async () => ({ data: [{ providerID: 'test', id: 'test-model', limit: { context: 1000 } }] }) },
     event: {
       async *subscribe({ signal }) {
@@ -223,6 +224,45 @@ try {
   assert.equal((await read()).waitSince, question.waitSince, 'other activity does not restart the debounce')
   publishV2('session.tool.success', { assistantMessageID: 'm3', id: 'question-tool' })
   assert.equal((await read()).state, 'working', 'matching tool completion clears the form without a reply event')
+  forms = [{ id: 'parallel-form' }]
+  const first = { assistantMessageID: 'm4', id: 'parallel' }
+  const second = { assistantMessageID: 'm5', id: 'parallel' }
+  publishV2('session.tool.called', first)
+  publishV2('session.tool.called', second)
+  publishV2('form.created', { form: { id: 'parallel-form', metadata: { tool: second } } })
+  publishV2('session.tool.success', first)
+  const parallel = await read()
+  assert.equal(parallel.state, 'attention', 'another message completing cannot clear this form')
+  assert.equal(parallel.waitKind, 'form')
+  assert.equal(parallel.waitMessageId, 'm5')
+  publishV2('session.tool.failed', second)
+  assert.equal((await read()).state, 'working', 'matching failure clears its own form')
+
+  forms = [{ id: 'unscoped' }]
+  publishV2('session.tool.called', first)
+  publishV2('session.tool.called', second)
+  publishV2('form.created', { form: { id: 'unscoped', metadata: { tool: { id: 'parallel' } } } })
+  publishV2('session.tool.failed', first)
+  publishV2('session.tool.success', second)
+  assert.equal((await read()).waitKind, 'form', 'ambiguous IDs must wait for form reconciliation')
+  publishV2('form.replied', { formID: 'unscoped' })
+
+  const startedList = deferred(), oldList = deferred()
+  listForms = () => { startedList.resolve(); return oldList.promise }
+  publishV2('form.created', { form: { id: 'old' } })
+  const timeout = new AbortController()
+  try {
+    await Promise.race([startedList.promise,
+      delay(6000, null, { signal: timeout.signal }).then(() => assert.fail('form query did not start'))])
+  } finally { timeout.abort() }
+  publishV2('form.cancelled', { formID: 'old' })
+  publishV2('form.created', { form: { id: 'new' } })
+  assert.equal((await read()).formVerifiedAt, null)
+  listForms = () => null // No fresh evidence for the replacement.
+  oldList.resolve([])
+  const replacement = await read()
+  assert.equal(replacement.waitKind, 'form')
+  assert.equal(replacement.formVerifiedAt, null, 'a stale list cannot verify a replacement form')
   await disposeV2()
   console.log('PASS: OpenCode V1 and V2 lifecycle, parallel tools, permissions, usage and cleanup')
 } finally {

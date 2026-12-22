@@ -60,19 +60,38 @@ namespace CodexHalo
             try
             {
                 Exec(handle, "CREATE TABLE session_v2(id TEXT PRIMARY KEY,time_suspended INTEGER,time_idle INTEGER);" +
-                    "CREATE TABLE session_part(session_id TEXT, type TEXT, call_id TEXT, time_created INTEGER, data TEXT);" +
+                    "CREATE TABLE session_part(message_id TEXT, session_id TEXT, type TEXT, call_id TEXT, time_created INTEGER, data TEXT);" +
                     "INSERT INTO session_v2 VALUES('ses_fixture'," + stamp + "-60000,NULL);" +
-                    "INSERT INTO session_part VALUES('ses_fixture','tool','call_a'," + stamp +
+                    "INSERT INTO session_part VALUES('m1','ses_fixture','tool','call_a'," + stamp +
                     "-1000,'{\"name\":\"question\",\"state\":{\"status\":\"running\"}}');");
                 using (var db = new CodexSQLiteLogStore(path))
                 {
-                    Func<string, string, DateTime, bool, OpenCodeMonitor.WaitEvidence> read =
-                        (id, tool, sinceAt, form) => OpenCodeMonitor.ReadWaitEvidence(db, id, tool, sinceAt, form);
+                    Func<Dictionary<string, object>, DateTime, bool, OpenCodeMonitor.WaitEvidence> read =
+                        (entry, sinceAt, form) => OpenCodeMonitor.ReadWaitEvidence(db, entry, sinceAt, form);
                     Check(OpenCodeMonitor.Parse(snapshot, now, read)[0].State == HaloState.Attention,
                         "confirmed OpenCode 2.4 question stays purple after the old timeout");
+                    row["waitMessageId"] = null;
+                    Check(OpenCodeMonitor.Parse(snapshot, now, read)[0].State == HaloState.Working,
+                        "a new unbound form cannot borrow another question's running state");
+                    row.Remove("waitMessageId");
                     Exec(handle, "UPDATE session_part SET data='{\"name\":\"question\",\"state\":{\"status\":\"completed\"}}';");
                     Check(OpenCodeMonitor.Parse(snapshot, now, read)[0].State == HaloState.Working,
                         "a completed question tool clears an unanswered legacy snapshot");
+                    Exec(handle, "INSERT INTO session_part VALUES('m2','ses_fixture','tool','call_a'," + stamp +
+                        "-2000,'{\"name\":\"question\",\"state\":{\"status\":\"running\"}}');");
+                    row["waitToolId"] = "call_a";
+                    row["waitMessageId"] = "m2";
+                    Check(OpenCodeMonitor.Parse(snapshot, now, read)[0].State == HaloState.Attention,
+                        "another message completing the same call ID cannot dismiss this question");
+                    row["waitMessageId"] = null;
+                    row["formVerifiedAt"] = now.ToString("o");
+                    Check(OpenCodeMonitor.Parse(snapshot, now, read)[0].State == HaloState.Attention,
+                        "a verified unbound form survives conflicting tool evidence");
+                    row.Remove("waitMessageId");
+                    Check(OpenCodeMonitor.Parse(snapshot, now, read)[0].State == HaloState.Attention,
+                        "legacy snapshots ignore ambiguous tool matches");
+                    row.Remove("formVerifiedAt");
+                    row.Remove("waitToolId");
                     Exec(handle, "UPDATE session_v2 SET time_suspended=NULL,time_idle=" + stamp + "+1000;");
                     Check(OpenCodeMonitor.Parse(snapshot, now, read)[0].State == HaloState.Idle,
                         "a persisted turn end rejects a stale form");
