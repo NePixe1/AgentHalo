@@ -41,6 +41,7 @@ public sealed class HaloSettings
         public int HaloScalePercent { get; set; }
         public string FocusedAgent { get; set; }
         public List<string> EnabledAgents { get; set; }
+        public bool AutoSwitchOnAttention { get; set; }
         public string Language { get; set; }  // null = follow system
 
         public HaloSettings()
@@ -48,7 +49,8 @@ public sealed class HaloSettings
             AlwaysOnTop = true;
             HaloScalePercent = 100;
             FocusedAgent = "codex";
-            EnabledAgents = SupportedAgents().Select(AgentKey).ToList();
+            EnabledAgents = DefaultAgents().Select(AgentKey).ToList();
+            AutoSwitchOnAttention = true;
             InstalledAt = DateTime.UtcNow.ToString("o");
             Acknowledged = new Dictionary<string, string>();
             Language = null;  // follow system by default
@@ -56,6 +58,8 @@ public sealed class HaloSettings
 
         public AgentKind GetFocusedAgent()
         {
+            if (String.Equals(FocusedAgent, "antigravity", StringComparison.OrdinalIgnoreCase)) return AgentKind.Antigravity;
+            if (String.Equals(FocusedAgent, "deepseek", StringComparison.OrdinalIgnoreCase)) return AgentKind.DeepSeek;
             if (String.Equals(FocusedAgent, "workbuddy", StringComparison.OrdinalIgnoreCase)) return AgentKind.WorkBuddy;
             if (String.Equals(FocusedAgent, "opencode", StringComparison.OrdinalIgnoreCase)) return AgentKind.OpenCode;
             if (String.Equals(FocusedAgent, "claudeCode", StringComparison.OrdinalIgnoreCase))
@@ -82,12 +86,21 @@ public sealed class HaloSettings
                 AgentKind.Grok,
                 AgentKind.Pi,
                 AgentKind.OpenCode,
-                AgentKind.WorkBuddy
+                AgentKind.WorkBuddy,
+                AgentKind.DeepSeek,
+                AgentKind.Antigravity
             };
+        }
+
+        private static IEnumerable<AgentKind> DefaultAgents()
+        {
+            return SupportedAgents().Where(agent => agent != AgentKind.Antigravity);
         }
 
         public static string AgentKey(AgentKind agent)
         {
+            if (agent == AgentKind.Antigravity) return "antigravity";
+            if (agent == AgentKind.DeepSeek) return "deepseek";
             if (agent == AgentKind.WorkBuddy) return "workbuddy";
             if (agent == AgentKind.OpenCode) return "opencode";
             if (agent == AgentKind.ClaudeCode)
@@ -107,6 +120,16 @@ public sealed class HaloSettings
 
         public static bool TryParseAgentKey(string value, out AgentKind agent)
         {
+            if (String.Equals(value, "antigravity", StringComparison.OrdinalIgnoreCase))
+            {
+                agent = AgentKind.Antigravity;
+                return true;
+            }
+            if (String.Equals(value, "deepseek", StringComparison.OrdinalIgnoreCase))
+            {
+                agent = AgentKind.DeepSeek;
+                return true;
+            }
             if (String.Equals(value, "workbuddy", StringComparison.OrdinalIgnoreCase))
             {
                 agent = AgentKind.WorkBuddy;
@@ -145,7 +168,7 @@ public sealed class HaloSettings
         {
             if (EnabledAgents == null)
             {
-                return SupportedAgents().ToList();
+                return DefaultAgents().ToList();
             }
             List<AgentKind> result = new List<AgentKind>();
             foreach (AgentKind candidate in SupportedAgents())
@@ -197,6 +220,16 @@ public sealed class HaloSettings
             {
                 FocusedAgent = AgentKey(agents[0]);
             }
+            return true;
+        }
+
+        internal bool ReplaceEnabledAgents(IEnumerable<AgentKind> detected)
+        {
+            var selected = new HashSet<AgentKind>(detected);
+            var agents = SupportedAgents().Where(selected.Contains).ToList();
+            if (agents.Count == 0) return false;
+            EnabledAgents = agents.Select(AgentKey).ToList();
+            if (!agents.Contains(GetFocusedAgent())) FocusedAgent = AgentKey(agents[0]);
             return true;
         }
 

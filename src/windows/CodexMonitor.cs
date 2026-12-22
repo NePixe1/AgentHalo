@@ -896,10 +896,11 @@ public sealed class CodexSessionMonitor : IDisposable
                 Timeout.Infinite, Timeout.Infinite);
         }
 
-        public void Start()
+        public void Start(bool background = false)
         {
-            if (Interlocked.Exchange(ref monitoringEnabled, 1) == 1) return;
-            timer.Change(0, 220);
+            int mode = background ? 2 : 1;
+            if (Interlocked.Exchange(ref monitoringEnabled, mode) == mode) return;
+            timer.Change(0, background ? 900 : 220);
         }
 
         public void Stop()

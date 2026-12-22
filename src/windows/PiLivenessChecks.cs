@@ -12,14 +12,15 @@ namespace CodexHalo
             string path = Path.Combine(Path.GetTempPath(), "pi-liveness-" + Guid.NewGuid().ToString("N") + ".jsonl");
             var json = new JavaScriptSerializer();
             int pid = Process.GetCurrentProcess().Id;
-            Func<string, string, DateTime, string> line = (id, state, time) => json.Serialize(new {
+            Func<string, string, DateTime, string, string> line = (id, state, time, eventName) => json.Serialize(new {
                 source = "pi-extension", sessionId = id, state, timestamp = time.ToString("o"),
-                pid, @event = "tool_execution_start"
+                pid, @event = eventName
             }) + "\n";
             try
             {
-                File.WriteAllText(path, line("old", "working", DateTime.UtcNow.AddSeconds(-2)) +
-                    line("current", "thinking", DateTime.UtcNow));
+                DateTime now = DateTime.UtcNow;
+                File.WriteAllText(path, line("old", "working", now.AddSeconds(-2), "tool_execution_start") +
+                    line("current", "thinking", now, "agent_start"));
                 var monitor = new PiStatusMonitor(path);
                 monitor.Refresh();
                 var ids = monitor.LiveSessionIds();
@@ -28,7 +29,19 @@ namespace CodexHalo
                     Active = true, LastEventUtc = DateTime.UtcNow.AddHours(-1) };
                 Check(HaloWindow.IsHookActivitySessionVisible(longWork, DateTime.UtcNow, true), "long tool remains active without token events");
                 Check(!HaloWindow.IsHookActivitySessionVisible(longWork, DateTime.UtcNow, false), "dead/superseded session never stays active");
-                File.AppendAllText(path, line("current", "offline", DateTime.UtcNow.AddSeconds(1)));
+                File.AppendAllText(path, line("current", "attention", now.AddSeconds(1), "ui_prompt_start"));
+                monitor.Refresh();
+                var waiting = HaloWindow.BuildPiAggregateForTest(monitor.Snapshots(),
+                    false, monitor.LiveSessionIds(), now.AddHours(1));
+                Check(waiting.State == HaloState.Attention && waiting.Sessions[0].Active &&
+                    waiting.Sessions[0].TurnPhase == AgentTurnPhase.AwaitingUser,
+                    "open confirmation remains in attention during a long wait");
+                File.AppendAllText(path, line("current", "working", now.AddSeconds(2), "ui_prompt_end"));
+                monitor.Refresh();
+                var resumed = HaloWindow.BuildPiAggregateForTest(monitor.Snapshots(),
+                    false, monitor.LiveSessionIds(), now.AddSeconds(2));
+                Check(resumed.State == HaloState.Working, "closed confirmation restores tool activity");
+                File.AppendAllText(path, line("current", "offline", now.AddSeconds(3), "session_shutdown"));
                 monitor.Refresh();
                 Check(monitor.LiveSessionIds().Count == 0, "shutdown cannot resurrect an old session");
                 DateTime started;

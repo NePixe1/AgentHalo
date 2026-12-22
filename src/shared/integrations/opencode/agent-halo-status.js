@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { homedir } from "node:os"
 import { randomUUID } from "node:crypto"
 
-export const AgentHaloStatus = async ({ client, directory }) => {
+export const AgentHaloStatus = async ({ client, directory, v2 }) => {
   const root = join(homedir(), ".agent-halo", "cache", "opencode")
   const instance = randomUUID()
   const file = join(root, `${process.pid}-${instance}.json`)
@@ -22,7 +22,7 @@ export const AgentHaloStatus = async ({ client, directory }) => {
     if (!id) return null
     if (!sessions.has(id)) sessions.set(id, {
       id, title: "", parentID: "", directory, state: "idle", active: false,
-      tools: new Set(), waits: new Set(), updatedAt: new Date().toISOString(),
+      tools: new Set(), waits: new Map(), updatedAt: new Date().toISOString(),
       completedAt: null, model: "", provider: "", input: 0, output: 0,
       cacheRead: 0, context: 0, contextWindow: 0, event: "session.created",
     })
@@ -32,10 +32,63 @@ export const AgentHaloStatus = async ({ client, directory }) => {
   function activeState(s) {
     s.state = s.waits.size ? "attention" : s.tools.size || s.compacting ? "working" : "thinking"
   }
+  function clearWaitState(s) {
+    if (s.active || s.waits.size) activeState(s)
+    else if (s.state === "attention") s.state = "idle"
+  }
+  function addWait(s, key, tool) {
+    const toolId = typeof tool?.id === "string" ? tool.id : null
+    let messageId = tool?.assistantMessageID ?? tool?.messageID
+    // Bind once, before parallel completions can make an ambiguous ID look unique.
+    if (toolId && !messageId) {
+      const calls = [...s.tools].filter(call => call.slice(call.indexOf("/") + 1) === toolId)
+      if (calls.length === 1) messageId = calls[0].split("/", 1)[0]
+    }
+    if (typeof key === "string" && key && !s.waits.has(key)) s.waits.set(key, {
+      at: new Date().toISOString(), toolId, messageId: typeof messageId === "string" ? messageId : null,
+    })
+  }
+  let checkingForms = false
+  async function verifyForms() {
+    if (checkingForms || !v2?.session?.form?.list) return
+    checkingForms = true
+    try {
+      const waiting = [...sessions.values()].filter(s => [...s.waits.keys()].some(key => key.startsWith("form/")))
+      await Promise.all(waiting.slice(-32).map(async (s) => {
+        const forms = [...s.waits].filter(([key]) => key.startsWith("form/"))
+        if (!forms.length) return
+        try {
+          const checkedAt = new Date().toISOString()
+          const list = await v2.session.form.list({ sessionID: s.id })
+          if (closed || sessions.get(s.id) !== s || !Array.isArray(list)) return
+          const pending = new Set(list.map(form => `form/${form.id}`))
+          let removed = false
+          // Reconcile only waits seen before this read; newer form events win.
+          for (const [key, wait] of forms) {
+            if (s.waits.get(key) !== wait) continue
+            if (pending.has(key)) wait.verifiedAt = checkedAt
+            else { s.waits.delete(key); removed = true }
+          }
+          if (removed) { clearWaitState(s); touch(s, "form.reconciled") }
+          schedule()
+        } catch {}
+      }))
+    } finally { checkingForms = false }
+  }
   function snapshot() {
     return { version: 1, instance, pid: process.pid, startedAt,
       timestamp: new Date().toISOString(), directory,
-      sessions: [...sessions.values()].map(({ tools, waits, ...s }) => s) }
+      sessions: [...sessions.values()].map(({ tools, waits, ...s }) => {
+        const input = [...waits].find(([key]) => !key.startsWith("form/"))
+        const form = input ? null : [...waits.values()][0]
+        const wait = input?.[1] ?? form
+        return {
+          ...s, waitKind: input ? "input" : form ? "form" : "",
+          waitSince: wait?.at, waitToolId: wait?.toolId, waitMessageId: wait?.messageId,
+          formVerifiedAt: form?.verifiedAt ?? null,
+          fallbackState: s.active ? tools.size || s.compacting ? "working" : "thinking" : "idle",
+        }
+      }) }
   }
   function flush() {
     if (closed) return writing
@@ -76,7 +129,13 @@ export const AgentHaloStatus = async ({ client, directory }) => {
     if (modelsLoading || Date.now() - modelsCheckedAt < 30000) return
     modelsLoading = true; modelsCheckedAt = Date.now()
     try {
-      const { data } = await client.provider.list({ query: { directory } })
+      const list = v2 ? await v2.model.list() : null
+      const data = v2 ? null : (await client.provider.list({ query: { directory } })).data
+      for (const model of (Array.isArray(list) ? list : list?.data || [])) {
+        if (!(model.limit?.context > 0)) continue
+        models.set(`${model.providerID}/${model.id}`, model.limit.context)
+        if (model.modelID) models.set(`${model.providerID}/${model.modelID}`, model.limit.context)
+      }
       for (const provider of data?.all || []) for (const [id, model] of Object.entries(provider.models || {})) {
         if (!(model.limit?.context > 0)) continue
         models.set(`${provider.id}/${id}`, model.limit.context)
@@ -85,6 +144,93 @@ export const AgentHaloStatus = async ({ client, directory }) => {
       for (const s of sessions.values()) s.contextWindow = models.get(`${s.provider}/${s.model}`) || s.contextWindow
       schedule()
     } catch {} finally { modelsLoading = false }
+  }
+  const v2Events = new Set([
+    "session.created", "session.renamed", "session.model.selected", "session.deleted",
+    "session.execution.started", "session.execution.succeeded", "session.execution.failed",
+    "session.execution.interrupted", "session.step.started", "session.step.ended", "session.step.failed",
+    "session.tool.called", "session.tool.success", "session.tool.failed",
+    "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled",
+    "session.compaction.started", "session.compaction.ended", "session.compaction.failed",
+  ])
+  async function v2Metadata(s) {
+    try {
+      const info = await v2.session.get({ sessionID: s.id })
+      if (closed || sessions.get(s.id) !== s || !info) return
+      s.title ||= info.title || ""
+      s.parentID = info.parentID || ""
+      s.directory = info.directory || s.directory
+      if (!s.model && info.model) modelInfo(s, { modelID: info.model.id, providerID: info.model.providerID })
+      schedule()
+    } catch {}
+  }
+  function v2Event(event) {
+    const type = event.type, data = event.data
+    if (!v2Events.has(type) || !data) return
+    const id = data.sessionID || data.form?.sessionID
+    if (!id || id === "global") return
+    if (type === "session.deleted") {
+      if (startupHydrating) startupDeleted.add(id)
+      sessions.delete(id); usageRevision.delete(id); schedule(); return
+    }
+    const isNew = !sessions.has(id)
+    const s = session(id)
+    if (type === "session.created") s.parentID = data.parentID || ""
+    if (isNew) void v2Metadata(s)
+    switch (type) {
+      case "session.created":
+        if (data.model) modelInfo(s, { modelID: data.model.id, providerID: data.model.providerID })
+        s.title = data.title || s.title; break
+      case "session.renamed": s.title = data.title || s.title; break
+      case "session.execution.started":
+        s.active = true; s.completedAt = null; activeState(s); break
+      case "session.execution.succeeded":
+      case "session.execution.failed":
+      case "session.execution.interrupted":
+        if (type === "session.execution.succeeded" && !s.active && !s.waits.size) return
+        s.active = false; s.tools.clear(); s.waits.clear(); s.compacting = false
+        s.state = type === "session.execution.succeeded" ? "done" :
+          type === "session.execution.failed" ? "error" : "idle"
+        s.completedAt = s.state === "done" ? new Date().toISOString() : null
+        break
+      case "session.model.selected":
+      case "session.step.started":
+        if (data.model) modelInfo(s, { modelID: data.model.id, providerID: data.model.providerID })
+        if (type === "session.step.started") { s.active = true; activeState(s) }
+        break
+      case "session.step.ended":
+      case "session.step.failed": modelInfo(s, { role: "assistant", tokens: data.tokens }); break
+      case "session.tool.called":
+        s.active = true; s.tools.add(`${data.assistantMessageID ?? ""}/${data.id}`); activeState(s); break
+      case "session.tool.success":
+      case "session.tool.failed":
+        s.tools.delete(`${data.assistantMessageID ?? ""}/${data.id}`)
+        if (data.id && data.assistantMessageID) for (const [key, wait] of s.waits) {
+          if (key.startsWith("form/") && wait.toolId === data.id && wait.messageId === data.assistantMessageID)
+            s.waits.delete(key)
+        }
+        clearWaitState(s)
+        break
+      case "permission.asked":
+      case "form.created": {
+        const request = type === "permission.asked" ? data.id : data.form?.id
+        if (!request) return
+        addWait(s, type === "permission.asked" ? `permission/${request}` : `form/${request}`, data.form?.metadata?.tool)
+        s.state = "attention"; break
+      }
+      case "permission.replied":
+      case "form.replied":
+      case "form.cancelled":
+        s.waits.delete(type === "permission.replied" ? `permission/${data.requestID ?? data.id}`
+          : `form/${data.id ?? data.formID ?? data.form?.id}`)
+        clearWaitState(s)
+        break
+      case "session.compaction.started": s.compacting = true; s.active = true; activeState(s); break
+      case "session.compaction.ended":
+      case "session.compaction.failed": s.compacting = false; if (s.active) activeState(s); break
+    }
+    touch(s, type === "session.compaction.started" ? "context.compacting" : type)
+    schedule()
   }
   function modelInfo(s, info) {
     s.model = info.modelID || info.model?.modelID || s.model
@@ -139,7 +285,7 @@ export const AgentHaloStatus = async ({ client, directory }) => {
         s.tools.clear(); s.compacting = false
       }
     } else if (event.type === "permission.asked" || event.type === "question.asked") {
-      s.waits.add(p.id || event.type); s.active = true; s.state = "attention"
+      addWait(s, p.id || event.type); s.active = true; s.state = "attention"
     } else if (["permission.replied", "question.replied", "question.rejected"].includes(event.type)) {
       s.waits.delete(p.requestID || p.id || (event.type.startsWith("permission") ? "permission.asked" : "question.asked"))
       activeState(s)
@@ -166,7 +312,32 @@ export const AgentHaloStatus = async ({ client, directory }) => {
     await unlink(file).catch(() => {})
   }
   await flush()
-  timer = setInterval(flush, 3000); timer.unref?.()
+  timer = setInterval(() => { void verifyForms(); void flush() }, 3000); timer.unref?.()
+  if (v2) {
+    const controller = new AbortController()
+    void (async () => {
+      try {
+        for await (const event of v2.event.subscribe({ signal: controller.signal })) {
+          if (closed) break
+          v2Event(event)
+        }
+      } catch { /* The server can close the stream during reload. */ }
+      if (!closed) await dispose()
+    })()
+    void (async () => {
+      try {
+        const page = await v2.session.list({ directory, limit: 20 })
+        for (const info of page?.items || page?.data || []) {
+          if (closed || startupDeleted.has(info.id) || sessions.has(info.id) || info.parentID) continue
+          const s = session(info.id)
+          s.title = info.title || ""; s.directory = info.directory || directory
+          if (info.time?.updated) s.updatedAt = new Date(info.time.updated).toISOString()
+          if (info.model) modelInfo(s, { modelID: info.model.id, providerID: info.model.providerID })
+        }
+      } catch {} finally { startupHydrating = false; startupDeleted.clear(); schedule() }
+    })()
+    return async () => { controller.abort(); await dispose() }
+  }
   // SDK reads hydrate resumed sessions without turning historical idle into done.
   void (async () => {
     await refreshModels()
@@ -201,7 +372,7 @@ export const AgentHaloStatus = async ({ client, directory }) => {
     "tool.execute.before": async (input) => {
       const s = session(input.sessionID); if (!s) return
       s.active = true; s.tools.add(input.callID)
-      if (input.tool === "question") s.waits.add(input.callID)
+      if (input.tool === "question") addWait(s, input.callID)
       activeState(s); touch(s, "tool.execute.before"); schedule()
     },
     "tool.execute.after": async (input) => {
@@ -217,4 +388,10 @@ export const AgentHaloStatus = async ({ client, directory }) => {
     },
     dispose,
   }
+}
+
+export default {
+  id: "agent-halo-status",
+  server: AgentHaloStatus,
+  setup: (ctx) => AgentHaloStatus({ v2: ctx, directory: ctx.location.directory }),
 }

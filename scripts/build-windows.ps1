@@ -26,6 +26,7 @@ $references = @(
     (Join-Path $framework "System.dll"),
     (Join-Path $framework "System.Core.dll"),
     (Join-Path $framework "System.Drawing.dll"),
+    (Join-Path $framework "System.Management.dll"),
     (Join-Path $framework "System.Windows.Forms.dll"),
     (Join-Path $framework "System.Web.Extensions.dll"),
     (Join-Path $framework "Microsoft.CSharp.dll"),
@@ -46,7 +47,10 @@ $resourceArgs = @(
     "/resource:$(Join-Path $windowsLocales "en.json"),CodexHalo.locales.en.json",
     "/resource:$(Join-Path $root "src\shared\integrations\pi\agent-halo-status.ts"),AgentHalo.PiStatusExtension",
     "/resource:$(Join-Path $root "src\shared\integrations\opencode\agent-halo-status.js"),AgentHalo.OpenCodeStatusPlugin",
-    "/resource:$(Join-Path $root "docs\assets\agent-switch\workbuddy.png"),AgentHalo.WorkBuddyIcon"
+    "/resource:$(Join-Path $root "docs\assets\agent-switch\workbuddy.png"),AgentHalo.WorkBuddyIcon",
+    "/resource:$(Join-Path $root "src\shared\assets\agent-switch\deepseek-harness.svg"),AgentHalo.DeepSeekIcon",
+    "/resource:$(Join-Path $root "src\shared\assets\agent-switch\antigravity.svg"),AgentHalo.AntigravityIcon",
+    "/resource:$(Join-Path $root "src\shared\integrations\deepseek\read-sessions.cjs"),AgentHalo.DeepSeekReader"
 )
 $exe = Join-Path $output "AgentHalo.exe"
 $sources = Get-ChildItem -LiteralPath $windows -Filter *.cs |

@@ -1029,6 +1029,7 @@ namespace CodexHalo
             bool active = false;
             DateTime completed = DateTime.MinValue;
             string action = "Ready";
+            AgentAttentionReason attention = AgentAttentionReason.None;
             if (String.Equals(record.State, "thinking", StringComparison.OrdinalIgnoreCase))
             {
                 state = HaloState.Thinking;
@@ -1045,6 +1046,14 @@ namespace CodexHalo
                     ? AgentActivityKind.WritingAnswer : AgentActivityKind.UsingTool;
                 action = String.IsNullOrWhiteSpace(record.ToolName)
                     ? "Writing answer" : "Using tool: " + record.ToolName;
+                active = true;
+            }
+            else if (String.Equals(record.State, "attention", StringComparison.OrdinalIgnoreCase))
+            {
+                state = HaloState.Attention;
+                phase = AgentTurnPhase.AwaitingUser;
+                attention = AgentAttentionReason.UserInput;
+                action = "Waiting for user";
                 active = true;
             }
             else if (String.Equals(record.State, "done", StringComparison.OrdinalIgnoreCase))
@@ -1074,6 +1083,7 @@ namespace CodexHalo
                 Agent = AgentKind.Pi,
                 TurnPhase = phase,
                 Activity = activity,
+                AttentionReason = attention,
                 EvidenceSource = AgentEvidenceSource.PiExtension,
                 EvidenceKind = record.Event,
                 ModelName = record.Model,

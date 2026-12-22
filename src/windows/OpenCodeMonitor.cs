@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -45,6 +46,8 @@ namespace CodexHalo
     internal sealed class OpenCodeMonitor
     {
         private readonly string root;
+        private readonly string sessionDatabase;
+        private static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         private readonly JavaScriptSerializer json = new JavaScriptSerializer();
         private readonly DateTime launched = DateTime.UtcNow;
         private DateTime nextPoll;
@@ -52,17 +55,23 @@ namespace CodexHalo
         private Dictionary<string, int> pids = new Dictionary<string, int>();
         private Task<ScanResult> pending;
         private bool processPresent;
+        private int desktopPid;
         private sealed class ScanResult
         {
             internal List<SessionSnapshot> Sessions = new List<SessionSnapshot>();
             internal Dictionary<string, int> Pids = new Dictionary<string, int>();
             internal bool Present;
             internal bool ProcessPresent;
+            internal int DesktopPid;
         }
         internal bool Present { get; private set; }
         internal OpenCodeMonitor(string home = null)
         {
-            root = Path.Combine(home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".agent-halo", "cache", "opencode");
+            home = home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            root = Path.Combine(home, ".agent-halo", "cache", "opencode");
+            string dataHome = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+            sessionDatabase = Path.Combine(String.IsNullOrWhiteSpace(dataHome) ? Path.Combine(home, ".local", "share") : dataHome,
+                "opencode", "opencode.db");
         }
         internal void Refresh()
         {
@@ -76,8 +85,9 @@ namespace CodexHalo
                     pids = pending.Result.Pids;
                     Present = pending.Result.Present;
                     processPresent = pending.Result.ProcessPresent;
+                    desktopPid = pending.Result.DesktopPid;
                 }
-                else { Present = false; processPresent = false; sessions.Clear(); pids.Clear(); }
+                else { Present = false; processPresent = false; desktopPid = 0; sessions.Clear(); pids.Clear(); }
                 pending = null;
             }
             if (now < nextPoll) return;
@@ -88,14 +98,22 @@ namespace CodexHalo
         {
             var result = new ScanResult();
             // Process presence proves only that OpenCode is running, not its task state.
-            foreach (Process process in Process.GetProcessesByName("opencode"))
+            foreach (string name in new[] { "opencode", "opencode-cli" })
+            foreach (Process process in Process.GetProcessesByName(name))
             {
                 using (process)
                 {
                     result.ProcessPresent = true;
+                    try
+                    {
+                        if (String.Equals(process.ProcessName, "OpenCode", StringComparison.OrdinalIgnoreCase) &&
+                            process.MainWindowHandle != IntPtr.Zero) result.DesktopPid = process.Id;
+                    }
+                    catch (InvalidOperationException) { }
                 }
             }
             var next = new List<SessionSnapshot>();
+            using (var db = new CodexSQLiteLogStore(sessionDatabase))
             if (Directory.Exists(root)) foreach (string file in Directory.EnumerateFiles(root, "*.json")
                 .OrderByDescending(File.GetLastWriteTimeUtc).Take(128))
             {
@@ -111,7 +129,8 @@ namespace CodexHalo
                         Math.Abs((processStart - Date(data, "startedAt")).TotalSeconds) > 5) continue;
                     if (Math.Abs((now - Date(data, "timestamp")).TotalSeconds) > 15) continue;
                     result.Present = true;
-                    foreach (SessionSnapshot s in Parse(data))
+                    foreach (SessionSnapshot s in Parse(data, now,
+                        (row, since, form) => ReadWaitEvidence(db, row, since, form)))
                     {
                         // A saved completion before this launch is standby, not a new alert.
                         if (s.State == HaloState.Done && (s.CompletedUtc < launched ||
@@ -129,7 +148,7 @@ namespace CodexHalo
         {
             var first = sessions.OrderBy(s => CodexSessionMonitor.StatePriority(s.State)).ThenByDescending(s => s.LastEventUtc).FirstOrDefault();
             int pid;
-            return first != null && pids.TryGetValue(first.ThreadId, out pid) ? pid : 0;
+            return first != null && pids.TryGetValue(first.ThreadId, out pid) ? pid : desktopPid;
         }
         internal static bool TryGetLiveProcessStartTime(int pid, out DateTime started)
         {
@@ -137,8 +156,23 @@ namespace CodexHalo
         }
         internal AggregateSnapshot Aggregate(bool paused)
         {
-            Refresh();
+            if (!paused) Refresh();
             return BuildAggregate(sessions, Present, paused, DateTime.UtcNow, processPresent);
+        }
+        internal AggregateSnapshot ReadBackgroundAttention()
+        {
+            bool fresh = AttentionAutoSwitch.HasFreshResult(pending, nextPoll, DateTime.UtcNow);
+            var observation = Aggregate(false);
+            return fresh ? observation : null;
+        }
+        internal int WriteSnapshot(string path)
+        {
+            DateTime now = DateTime.UtcNow;
+            var scan = Scan(now);
+            var state = BuildAggregate(scan.Sessions, scan.Present, false, now, scan.ProcessPresent);
+            File.WriteAllText(path, json.Serialize(new { state = state.Label,
+                sessions = state.Sessions.Select(s => new { state = s.State.ToString(), evidence = s.EvidenceKind, at = s.LastEventUtc }) }));
+            return 0;
         }
         internal static AggregateSnapshot BuildAggregate(List<SessionSnapshot> source, bool present, bool paused, DateTime now, bool processPresent = false)
         {
@@ -162,7 +196,8 @@ namespace CodexHalo
             result.Presence = standby ? AgentPresenceState.Standby : AgentPresenceState.Active;
             return result;
         }
-        internal static List<SessionSnapshot> Parse(Dictionary<string, object> data)
+        internal static List<SessionSnapshot> Parse(Dictionary<string, object> data, DateTime? now = null,
+            Func<Dictionary<string, object>, DateTime, bool, WaitEvidence> readWait = null)
         {
             var result = new List<SessionSnapshot>();
             object raw;
@@ -177,16 +212,19 @@ namespace CodexHalo
             foreach (var d in map.Values)
             {
                 string state = Text(d, "state");
+                string evidence = Text(d, "event");
+                DateTime updated = Date(d, "updatedAt");
+                if (state == "attention") state = ResolveAttention(d, evidence, updated, now ?? DateTime.UtcNow, readWait);
                 bool child = Text(d, "parentID") != "";
                 // Child completion never completes the root. Child attention must remain visible.
                 if (child && state != "attention") continue;
                 var s = new SessionSnapshot { Agent = AgentKind.OpenCode, ThreadId = Text(d, "id"),
                     ProjectName = Text(d, "title"), WorkingDirectory = Text(d, "directory"),
-                    LastEventUtc = Date(d, "updatedAt"), CompletedUtc = Date(d, "completedAt"),
+                    LastEventUtc = updated, CompletedUtc = Date(d, "completedAt"),
                     ModelName = Text(d, "model"), ModelProvider = Text(d, "provider"),
                     TurnInputTokens = Num(d, "input"), TurnOutputTokens = Num(d, "output"),
                     TurnCachedInputTokens = Num(d, "cacheRead"), ContextInputTokens = Num(d, "context"),
-                    ContextWindowTokens = Num(d, "contextWindow"), EvidenceKind = Text(d, "event"),
+                    ContextWindowTokens = Num(d, "contextWindow"), EvidenceKind = evidence,
                     EvidenceSource = AgentEvidenceSource.OpenCodePlugin };
                 if (s.ProjectName == "") s.ProjectName = Path.GetFileName(s.WorkingDirectory.TrimEnd('\\', '/'));
                 switch (state)
@@ -202,6 +240,68 @@ namespace CodexHalo
                 result.Add(s);
             }
             return result;
+        }
+        internal sealed class WaitEvidence
+        {
+            internal bool Running;
+            internal bool EndedSinceRequest;
+            internal string ToolState;
+        }
+
+        internal static WaitEvidence ReadWaitEvidence(CodexSQLiteLogStore db, Dictionary<string, object> row, DateTime since, bool form)
+        {
+            string id = Text(row, "id"), toolId = Text(row, "waitToolId"), messageId = Text(row, "waitMessageId");
+            if (String.IsNullOrEmpty(id) || id.Length > 160 || since < UnixEpoch) return null;
+            long sinceMs = (long)(since - UnixEpoch).TotalMilliseconds;
+            string stateQuery = "''";
+            // An explicitly unbound call must be reconciled by the form list.
+            bool unbound = row.ContainsKey("waitMessageId") && (toolId.Length == 0 || messageId.Length == 0);
+            if (form && !unbound && messageId.Length <= 160 && toolId.Length <= 160)
+            {
+                // Older plugin snapshots omit the call ID. Only a question tool
+                // that just started in the same session can corroborate them.
+                bool matchId = !String.IsNullOrEmpty(toolId);
+                string toolMatch = matchId
+                    ? "(p.call_id=" + SqlText(toolId) + " OR json_extract(p.data,'$.id')=" + SqlText(toolId) + ")"
+                    : "json_extract(p.data,'$.name')='question'";
+                if (matchId && !String.IsNullOrEmpty(messageId)) toolMatch += " AND p.message_id=" + SqlText(messageId);
+                // Older snapshots may match multiple calls; none is authoritative.
+                stateQuery = "(SELECT CASE WHEN count(*)=1 THEN max(json_extract(p.data,'$.state.status')) END FROM session_part p" +
+                    " WHERE p.session_id=s.id AND p.type='tool' AND " + toolMatch +
+                    " AND p.time_created BETWEEN " + (sinceMs - (matchId ? 300000 : 5000)).ToString(CultureInfo.InvariantCulture) +
+                    " AND " + (sinceMs + 750).ToString(CultureInfo.InvariantCulture) + ")";
+            }
+            var result = db.QueryRows("SELECT s.id,s.time_suspended,s.time_idle," + stateQuery +
+                " FROM session_v2 s WHERE s.id=" + SqlText(id) + " LIMIT 1", 4).FirstOrDefault();
+            if (result == null) return null;
+            long busy, idle;
+            Int64.TryParse(result[1], out busy);
+            Int64.TryParse(result[2], out idle);
+            return new WaitEvidence { Running = busy > idle, EndedSinceRequest = idle >= sinceMs, ToolState = result[3] };
+        }
+
+        private static string SqlText(string value) { return "'" + value.Replace("'", "''") + "'"; }
+
+        private static string ResolveAttention(Dictionary<string, object> row, string evidence, DateTime updated, DateTime now,
+            Func<Dictionary<string, object>, DateTime, bool, WaitEvidence> readWait)
+        {
+            string kind = Text(row, "waitKind");
+            bool form = kind == "form" || (kind == "" && evidence == "form.created");
+            DateTime since = Date(row, "waitSince");
+            if (since == DateTime.MinValue) since = updated;
+            WaitEvidence live = readWait == null ? null : readWait(row, since, form);
+            string fallback = Text(row, "fallbackState");
+            if (fallback != "working" && fallback != "thinking" && fallback != "idle")
+                fallback = live != null && live.Running ? "working" : "idle";
+            if (live != null && live.EndedSinceRequest) return live.Running ? fallback : "idle";
+            // Avoid flashing purple for requests the desktop auto-approves.
+            if (since > now.AddMilliseconds(-1250)) return fallback;
+            if (!form) return "attention";
+            if (live != null && (live.ToolState == "completed" || live.ToolState == "error" || live.ToolState == "failed"))
+                return fallback;
+            if (Date(row, "formVerifiedAt") >= now.AddSeconds(-15) ||
+                (live != null && live.Running && live.ToolState == "running")) return "attention";
+            return fallback;
         }
         private static string Text(Dictionary<string, object> d, string key) { object v; return d.TryGetValue(key, out v) && v != null ? Convert.ToString(v) : ""; }
         private static long Num(Dictionary<string, object> d, string key) { long v; return Int64.TryParse(Text(d, key), out v) ? Math.Max(0, v) : 0; }

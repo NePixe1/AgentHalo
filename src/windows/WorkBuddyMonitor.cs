@@ -54,6 +54,10 @@ ORDER BY s.updated_at DESC";
             internal DateTime Written;
             internal long Input, Output;
             internal string Model;
+            internal string RequestId, TerminalReason;
+            internal DateTime EventTime;
+            internal HaloState State;
+            internal readonly HashSet<string> Tools = new HashSet<string>(StringComparer.Ordinal);
         }
         internal WorkBuddyMonitor(string home = null)
         {
@@ -75,11 +79,18 @@ ORDER BY s.updated_at DESC";
             }
             return BuildAggregate(current, paused, launched, DateTime.UtcNow);
         }
+        internal AggregateSnapshot ReadBackgroundAttention()
+        {
+            bool fresh = AttentionAutoSwitch.HasFreshResult(pending, nextPoll, DateTime.UtcNow);
+            var observation = Aggregate(false);
+            return fresh ? observation : null;
+        }
         internal Observation Scan()
         {
             var observation = new Observation();
             DateTime appStart = DateTime.MaxValue;
-            foreach (Process p in Process.GetProcessesByName("WorkBuddy")) using (p)
+            foreach (string name in new[] { "WorkBuddy", "WorkBuddy-app" })
+            foreach (Process p in Process.GetProcessesByName(name)) using (p)
             {
                 DateTime start;
                 if (!WindowsProcessProbe.TryGetLiveStartTime(p.Id, out start)) continue;
@@ -113,8 +124,9 @@ ORDER BY s.updated_at DESC";
                 foreach (string[] row in rows)
                 {
                     SessionSnapshot snapshot = ParseRow(row);
-                    if (!IsSessionEligible(snapshot, liveIds.Contains(row[0]), appStart)) continue;
-                    try { ReadMetrics(snapshot, json); }
+                    bool registered = liveIds.Contains(row[0]);
+                    if (!IsSessionEligible(snapshot, registered, appStart)) continue;
+                    try { ReadMetrics(snapshot, json, !registered && String.Equals(row[1], "active", StringComparison.OrdinalIgnoreCase), appStart); }
                     catch (IOException) { /* Usage can lag without discarding lifecycle evidence. */ }
                     catch (UnauthorizedAccessException) { }
                     observation.Sessions.Add(snapshot);
@@ -172,12 +184,16 @@ ORDER BY s.updated_at DESC";
             result.EvidenceSource = AgentEvidenceSource.WorkBuddyStore;
             return result;
         }
-        internal void ReadMetrics(SessionSnapshot session, JavaScriptSerializer json)
+        internal void ReadMetrics(SessionSnapshot session, JavaScriptSerializer json,
+            bool useDesktopLifecycle = false, DateTime appStart = default(DateTime))
         {
             // WorkBuddy uses the same project-directory escaping as its CLI.
             // Preserve directory casing: it matters on shared filesystems and in escaped names.
             string projects = Path.Combine(root, "projects");
             if (!Directory.Exists(projects)) return;
+            if (String.IsNullOrEmpty(session.WorkingDirectory) || String.IsNullOrEmpty(session.ThreadId) ||
+                session.ThreadId.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                session.ThreadId == "." || session.ThreadId == "..") return;
             string escaped = session.WorkingDirectory.Replace(":", "").Replace('\\', '-').Replace('/', '-');
             escaped = escaped.Length > 0 ? Char.ToLowerInvariant(escaped[0]) + escaped.Substring(1) : escaped;
             string path = Path.Combine(projects, escaped, session.ThreadId + ".jsonl");
@@ -207,6 +223,7 @@ ORDER BY s.updated_at DESC";
                             var d = json.DeserializeObject(line) as Dictionary<string, object>;
                             if (d == null) continue;
                             var provider = Object(d, "providerData");
+                            ApplyDesktopRecord(cache, d, provider);
                             string model = Text(provider, "requestModelName");
                             if (!String.IsNullOrEmpty(model)) cache.Model = model;
                             var usage = Object(Object(d, "message"), "usage");
@@ -228,6 +245,60 @@ ORDER BY s.updated_at DESC";
             }
             session.TurnInputTokens = cache.Input; session.TurnOutputTokens = cache.Output;
             if (!String.IsNullOrEmpty(cache.Model)) session.ModelName = cache.Model;
+            if (!useDesktopLifecycle || cache.EventTime < appStart || String.IsNullOrEmpty(cache.RequestId)) return;
+            HaloState state = cache.State;
+            // An interrupted writer can leave an open request in a still-running desktop app.
+            if ((state == HaloState.Working || state == HaloState.Thinking) &&
+                cache.EventTime < DateTime.UtcNow.AddMinutes(-10)) return;
+            if (state == HaloState.Error && cache.EventTime < DateTime.UtcNow.AddHours(-1)) return;
+            session.State = state;
+            session.Active = state == HaloState.Working || state == HaloState.Thinking;
+            session.LastEventUtc = cache.EventTime;
+            session.CompletedUtc = state == HaloState.Done ? cache.EventTime : DateTime.MinValue;
+            session.EvidenceKind = "desktop-transcript";
+            switch (state)
+            {
+                case HaloState.Thinking: session.Action = "Thinking"; session.TurnPhase = AgentTurnPhase.Thinking; break;
+                case HaloState.Working: session.Action = "Using tools"; session.TurnPhase = AgentTurnPhase.Executing; break;
+                case HaloState.Done: session.Action = "Complete"; session.TurnPhase = AgentTurnPhase.Completed; break;
+                case HaloState.Error: session.Action = L10n.Instance["status.error"]; session.TurnPhase = AgentTurnPhase.Failed; break;
+                default: session.Action = "Ready"; break;
+            }
+        }
+
+        private static void ApplyDesktopRecord(TranscriptCache cache, Dictionary<string, object> record,
+            Dictionary<string, object> provider)
+        {
+            string type = Text(record, "type");
+            DateTime time = Milliseconds(Text(record, "timestamp"));
+            string request = Text(provider, "conversationRequestId");
+            if (type == "message" && Text(record, "role") == "user" &&
+                Text(provider, "startsNewUserRequest") == "True" && !String.IsNullOrEmpty(request))
+            {
+                cache.RequestId = request;
+                cache.TerminalReason = null;
+                cache.Tools.Clear();
+                cache.State = HaloState.Thinking;
+                cache.EventTime = time;
+                return;
+            }
+            if (String.IsNullOrEmpty(cache.RequestId) || cache.TerminalReason != null) return;
+            if (type == "acp-terminal-state" && Text(record, "requestId") == cache.RequestId &&
+                Text(record, "rootRequestId") == cache.RequestId && Text(provider, "acpTerminalState") == "True")
+            {
+                cache.TerminalReason = Text(record, "stopReason");
+                cache.State = cache.TerminalReason == "end_turn" ? HaloState.Done :
+                    cache.TerminalReason == "error" ? HaloState.Error : HaloState.Idle;
+            }
+            else if (request == cache.RequestId && (type == "function_call" || type == "function_call_result" || type == "reasoning"))
+            {
+                string callId = Text(record, "callId");
+                if (type == "function_call" && !String.IsNullOrEmpty(callId)) cache.Tools.Add(callId);
+                if (type == "function_call_result") cache.Tools.Remove(callId);
+                cache.State = cache.Tools.Count == 0 ? HaloState.Thinking : HaloState.Working;
+            }
+            else return;
+            if (time > cache.EventTime) cache.EventTime = time;
         }
         private static Dictionary<string, object> Object(Dictionary<string, object> d, string key)
         { object v; return d != null && d.TryGetValue(key, out v) ? v as Dictionary<string, object> : null; }

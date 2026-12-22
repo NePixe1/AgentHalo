@@ -26,7 +26,7 @@ Codex 在改代码，Claude Code 在跑测试。Claude Code 请求授权时，�
 
 | 平台 | 支持的 Agent | 系统要求 |
 | --- | --- | --- |
-| Windows | Codex、Claude Code、Grok Build、Pi | Windows 10 或 11；.NET Framework 4.8（通常已自带） |
+| Windows | Codex、Claude Code、Grok Build、Pi、OpenCode、WorkBuddy、DeepSeek Harness；Antigravity 桌面版（手动启用） | Windows 10 或 11；.NET Framework 4.8（通常已自带） |
 | macOS | Codex、Claude Code、Grok Build、Pi、Antigravity（`agy`，默认关闭） | macOS 13 及以上 |
 
 两端也支持 OpenCode 和 WorkBuddy。右键光环，打开「监控的 Agent」即可启用。
